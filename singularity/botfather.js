@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 const SERVERLESS_TOKEN = /(?<![A-Za-z0-9_-])app[0-9]+:[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/;
 const BOT_TOKEN = /(?<![A-Za-z0-9_:-])[0-9]{5,}:[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/;
 const USERNAME = /^[A-Za-z][A-Za-z0-9_]{1,28}bot$/i;
-const CREATE_BOT = /^(Create (a |new )?bot|New bot)$/i;
+const CREATE_BOT = /^(Create (a )?(new )?bot|New bot)$/i;
 
 function control(page, name) {
   return page.getByText(name).filter({ visible: true });
@@ -24,6 +24,17 @@ async function press(locator) {
 async function click(locator) {
   await locator.first().waitFor({ timeout: 8_000 });
   if (!await press(locator)) throw new Error("BotFather control unavailable");
+}
+
+async function pressMainButton(page, name) {
+  return page.evaluate(({ source, flags }) => {
+    const telegram = window.Telegram;
+    const button = telegram?.WebApp?.MainButton;
+    if (!button?.isVisible || !button.isActive || button.isProgressVisible
+        || !new RegExp(source, flags).test(button.text) || !telegram.WebView?.receiveEvent) return false;
+    telegram.WebView.receiveEvent("main_button_pressed", null);
+    return true;
+  }, { source: name.source, flags: name.flags });
 }
 
 function botLink(page, username) {
@@ -91,19 +102,26 @@ async function createBot(page, username, name) {
 
   await click(control(page, CREATE_BOT));
   const usernameField = page.getByRole("textbox", { name: /^(Bot )?(Username|User Name)$/i })
-    .or(page.getByPlaceholder(/^(Bot )?(Username|User Name)$/i)).filter({ visible: true });
+    .or(page.getByPlaceholder(/^(?:(Bot )?(Username|User Name)|username_bot)$/i)).filter({ visible: true });
   const nameField = page.getByRole("textbox", { name: /^(Bot )?(Name|Display name)$/i })
     .or(page.getByPlaceholder(/^(Bot )?(Name|Display name)$/i)).filter({ visible: true });
   await nameField.fill(name);
   await usernameField.fill(username);
-  const unavailable = page.getByText(/^(?:(?:This |Bot )?Username is|Username has already been) (?:unavailable|taken|occupied)[.!]?$/i)
+  const unavailable = page.getByText(/^(?:(?:This |Bot )?Username is|Username has already been|[\w]+ is) (?:unavailable|taken|occupied)[.!]?$/i)
     .filter({ visible: true });
-  const submit = page.getByRole("button", { name: /^(Create( (new )?bot)?|Done|Continue)$/i }).filter({ visible: true });
-  await submit.or(unavailable).first().waitFor({ timeout: 8_000 });
-  if (await unavailable.count()) return { unavailable: true };
-  await click(submit);
-  const token = await readToken(page, BOT_TOKEN, /^(Show )?(API Token|Bot Token|Token)$/i);
-  return { username, token };
+  const available = control(page, new RegExp(`^${username} is available[.!]?$`, "i"));
+  const action = /^(Create( (new )?bot)?|Done|Continue)$/i;
+  const submit = page.getByRole("button", { name: action });
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    if (await unavailable.count()) return { unavailable: true };
+    if (await press(submit) || (await available.count() && await pressMainButton(page, action))) {
+      const token = await readToken(page, BOT_TOKEN, /^(Show )?(API Token|Bot Token|Token)$/i);
+      return { username, token };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  throw new Error("BotFather create control unavailable");
 }
 
 async function configureInline(page, username, placeholder) {
@@ -119,7 +137,21 @@ async function configureInline(page, username, placeholder) {
   if (await inlineSwitch.count()) {
     if (!await inlineSwitch.isChecked()) await click(inlineSwitch);
   } else {
+    const modePath = await modeEntry.first().evaluate((element) => element.closest("a")?.href);
     await click(modeEntry);
+    if (modePath) {
+      await page.waitForURL(modePath, { timeout: 8_000 });
+      const toggle = page.locator('[data-field="inline"]').filter({ visible: true });
+      const field = page.locator('input[name="inph"]').filter({ visible: true });
+      await toggle.waitFor({ timeout: 8_000 });
+      if (!await field.count()) await click(toggle);
+      await field.fill(placeholder);
+      await click(page.getByRole("button", { name: /Inline Feedback/i }));
+      await click(control(page, /^100%$/));
+      await pressMainButton(page, /^(Save|Apply|Done)$/i);
+      await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+      return true;
+    }
     const enabled = await press(page.getByRole("switch", { checked: false, name: /^(Inline Mode|Enable Inline Mode)?$/i }));
     if (!enabled && !await press(control(page, /^Enable Inline Mode$/i))) {
       const active = page.getByRole("switch", { checked: true, name: /^(Inline Mode|Enable Inline Mode)?$/i })
@@ -195,7 +227,7 @@ async function uploadPhoto(page, username, photo, image) {
   return true;
 }
 
-export async function readBotFatherToken(page, username) {
+export async function readBotFatherToken(page, username, requestAccess = false) {
   await selectBot(page, username);
   await openSection(page, /^Serverless$/i);
 
@@ -203,8 +235,22 @@ export async function readBotFatherToken(page, username) {
   const enable = page.getByText(/^(Enable|Turn On)( Serverless)?$/i)
     .or(page.getByRole("switch", { checked: false }));
   const unavailable = page.getByText(/^(Get|Request) access( to Serverless)?$/i);
-  await cli.or(enable).or(unavailable).filter({ visible: true }).first().waitFor({ timeout: 8_000 });
-  if (await unavailable.filter({ visible: true }).count()) throw new Error("Serverless access unavailable");
+  const waitlisted = control(page, /^You(?:'|’)re on the waitlist$/i);
+  await cli.or(enable).or(unavailable).or(waitlisted).filter({ visible: true }).first().waitFor({ timeout: 8_000 });
+  if (await waitlisted.count()) return { waitlisted: true };
+  if (await unavailable.filter({ visible: true }).count()) {
+    if (!requestAccess) return { accessRequired: true };
+    await click(unavailable);
+    const join = /^(Join (the )?Waitlist|Request Access|Apply)$/i;
+    const dialog = page.getByRole("dialog").getByRole("button", { name: join });
+    const deadline = Date.now() + 8_000;
+    while (Date.now() < deadline) {
+      if (await waitlisted.count()) return { waitlisted: true };
+      if (requestAccess && (await press(dialog) || await pressMainButton(page, join))) requestAccess = false;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    return { accessRequired: true };
+  }
   if (!await press(cli)) {
     await press(enable);
     const confirm = page.getByRole("dialog").getByRole("button", { name: /^(Enable|Turn On)( Serverless)?$/i });
@@ -214,6 +260,55 @@ export async function readBotFatherToken(page, username) {
   }
 
   return readToken(page, SERVERLESS_TOKEN, /^Access token$/i);
+}
+
+async function configureDirectLink(page, request) {
+  const { username, destination, cover } = request;
+  const url = new URL(destination);
+  if (url.protocol !== "https:" || !url.hostname.endsWith(".trycloudflare.com")
+      || url.username || url.password || url.port || url.search || url.hash || url.pathname !== "/") {
+    throw new Error("Invalid Hotaru tunnel destination");
+  }
+  const link = `https://t.me/${username}/dashboard`;
+  const linkText = new RegExp(`^(?:https://)?t\\.me/${username}/dashboard$`, "i");
+  const existing = control(page, linkText);
+  const create = control(page, /^Create Direct Link$/i);
+  const field = page.locator('input[name="url"]').filter({ visible: true });
+
+  await selectBot(page, username);
+  await click(control(page, /^Mini Apps$/i));
+  await existing.or(create).first().waitFor({ timeout: 8_000 });
+  const editing = await press(existing);
+  if (!editing) await click(create);
+  await field.waitFor({ timeout: 8_000 });
+  const previous = await field.inputValue();
+  if (editing && previous === url.href) return link;
+  if (editing && previous && !/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/i.test(previous)) {
+    throw new Error("The dashboard link belongs to a different Mini App");
+  }
+  await field.fill(url.href);
+  if (!editing) {
+    await page.locator('input[name="title"]').fill("Hotaru");
+    await page.locator('textarea[name="description"]').fill("Hotaru dashboard");
+    await page.locator('input[name="short_name"]').fill("dashboard");
+    const photo = control(page, /^Set Photo or GIF$/i);
+    if (cover && await photo.count()) {
+      const chooser = page.waitForEvent("filechooser", { timeout: 5000 });
+      await click(photo);
+      await (await chooser).setFiles({ name: "Hotaru.jpg", mimeType: "image/jpeg", buffer: Buffer.from(cover, "base64") });
+    }
+  }
+  const action = editing ? /^(Save( Changes)?|Apply|Done)$/i : /^Create$/i;
+  if (!await pressMainButton(page, action)) await click(page.getByRole("button", { name: action }));
+  await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+
+  await page.goto(request.url, { waitUntil: "domcontentloaded" });
+  await selectBot(page, username);
+  await click(control(page, /^Mini Apps$/i));
+  await click(existing);
+  await field.waitFor({ timeout: 8_000 });
+  if (await field.inputValue() !== url.href) throw new Error("BotFather did not save the dashboard URL");
+  return link;
 }
 
 export async function performBotFatherOperation(page, request) {
@@ -231,7 +326,8 @@ export async function performBotFatherOperation(page, request) {
     case "photo":
       if (!["avatar", "banner"].includes(request.photo)) throw new Error("Invalid BotFather photo");
       return uploadPhoto(page, username, request.photo, request.image);
-    case "serverless": return readBotFatherToken(page, username);
+    case "serverless": return readBotFatherToken(page, username, request.requestAccess);
+    case "dashboard": return configureDirectLink(page, request);
     default: throw new Error("Invalid BotFather operation");
   }
 }
@@ -246,7 +342,13 @@ async function main() {
     throw new Error("Invalid BotFather launch");
   }
 
-  const browser = await chromium.launch({ executablePath: executablePath || undefined });
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: executablePath || undefined });
+  } catch {
+    process.stdout.write(JSON.stringify({ browserUnavailable: true }));
+    return;
+  }
   try {
     const page = await browser.newPage({ viewport: { width: 420, height: 900 }, locale: "en-US" });
     await page.route("**/*", (route) => {
@@ -259,7 +361,12 @@ async function main() {
         value: { writeText: async (value) => { window.hotaruClipboard = String(value); } },
       });
     });
-    await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 15_000 });
+    try {
+      await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 15_000 });
+    } catch {
+      process.stdout.write(JSON.stringify({ browserUnavailable: true }));
+      return;
+    }
     const result = await performBotFatherOperation(page, request);
     process.stdout.write(JSON.stringify(result));
   } finally {

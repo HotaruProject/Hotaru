@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "A security-first Telegram userbot built on GoyGram"
 requires-python = ">=3.13"
 dependencies = [
+    "aiohttp>=3.9",
     "goygram==0.8.32",
     "packaging>=24.2",
     "psutil>=6.1.0",

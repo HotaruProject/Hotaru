@@ -94,7 +94,7 @@ export class MetricsStore {
     const initialMode =
       String(options.mode || "live").toLowerCase() === "mock" ? "mock" : "live";
     this._mode = initialMode;
-    this._readMetrics = options.readMetrics || readServerlessMetrics;
+    this._readMetrics = options.readMetrics || readMetrics;
     this._mockIntervalMs = Number(options.mockIntervalMs ?? 1100);
     this._pollIntervalMs = Number(options.pollIntervalMs ?? 2000);
 
@@ -298,4 +298,17 @@ export function readServerlessMetrics() {
       reject(error);
     }
   });
+}
+
+async function readMetrics() {
+  if (!globalThis.location?.hostname.endsWith(".trycloudflare.com")) return readServerlessMetrics();
+  const initData = globalThis.Telegram?.WebApp?.initData;
+  if (!initData) throw { type: "UNAUTHORIZED" };
+  const response = await fetch("/api/metrics", {
+    headers: { Authorization: `tma ${initData}` },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (response.status === 403) throw { type: "UNAUTHORIZED" };
+  if (!response.ok) throw new Error("Telemetry request failed");
+  return response.json();
 }

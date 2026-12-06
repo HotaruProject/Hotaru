@@ -13,7 +13,6 @@ from urllib.parse import parse_qs, urlsplit
 from relay.inline import BOTFATHER_ID, _result_body
 
 PROJECT = Path(__file__).resolve().parent
-TOKEN_PATTERN = re.compile(r"(app[0-9]+):[A-Za-z0-9_-]+")
 ENDPOINTS = ("tgcloud/schema.js", "tgcloud/endpoints/readMetrics.js")
 SUBPROCESS_ENV = {
     "PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot",
@@ -108,35 +107,54 @@ async def run_botfather(app: Any, operation: str, **fields: Any) -> Any:
     node = shutil.which("node")
     if not node:
         raise SetupError("node_dependencies_missing")
-    browser = next((path for name in ("chromium", "chromium-browser", "google-chrome")
-                    if (path := shutil.which(name))), None)
-    if not browser:
+    version = await run_process([node, "--version"], PROJECT, "botfather_node_unavailable")
+    if int(version.strip().removeprefix(b"v").split(b".", 1)[0]) < 20:
+        await _install_dependencies(PROJECT, "node")
+        bundled_node = PROJECT / "node_modules" / "node" / "bin" / ("node.exe" if os.name == "nt" else "node")
+        if not bundled_node.is_file():
+            raise SetupError("botfather_requires_node_20")
+        node = str(bundled_node)
+    browser = None
+    for name in ("chromium", "chromium-browser", "google-chrome"):
+        path = shutil.which(name)
+        if path and Path(path).resolve().name != "snap":
+            try:
+                await run_process([path, "--version"], PROJECT, "botfather_browser_unavailable", timeout=5)
+            except (SetupError, OSError):
+                continue
+            browser = path
+            break
+    async def install_browser() -> None:
         await run_process(
-            [str(PROJECT / "node_modules" / ".bin" / "playwright"), "install", "chromium", "--only-shell"],
+            [node, str(PROJECT / "node_modules" / "playwright" / "cli.js"), "install", "chromium", "--only-shell"],
             PROJECT, "botfather_browser_unavailable", timeout=180,
         )
+    if not browser:
+        await install_browser()
     try:
         url = await asyncio.wait_for(_botfather_url(app), timeout=20)
     except SetupError:
         raise
     except Exception:
         raise SetupError("botfather_webview_missing") from None
-    data = json.dumps({"url": url, "executablePath": browser, "operation": operation, **fields}).encode()
-    output = await run_process(
-        [node, str(PROJECT / "botfather.js")], PROJECT, f"botfather_{operation}_unavailable",
-        data=data, timeout=70,
-    )
-    try:
-        return json.loads(output)
-    except ValueError:
-        raise SetupError(f"botfather_{operation}_invalid_response") from None
+    async def perform(executable: str | None) -> Any:
+        data = json.dumps({"url": url, "executablePath": executable, "operation": operation, **fields}).encode()
+        output = await run_process(
+            [node, str(PROJECT / "botfather.js")], PROJECT, f"botfather_{operation}_unavailable",
+            data=data, timeout=70,
+        )
+        try:
+            return json.loads(output)
+        except ValueError:
+            raise SetupError(f"botfather_{operation}_invalid_response") from None
 
-
-async def acquire_token(app: Any, username: str) -> str:
-    token = await run_botfather(app, "serverless", username=username)
-    if not isinstance(token, str) or not TOKEN_PATTERN.fullmatch(token):
-        raise SetupError("botfather_token_missing")
-    return token
+    result = await perform(browser)
+    if result == {"browserUnavailable": True} and browser:
+        await install_browser()
+        result = await perform(None)
+    if result == {"browserUnavailable": True}:
+        raise SetupError("botfather_browser_unavailable")
+    return result
 
 
 def _check_destination(workspace: Path) -> None:
@@ -151,13 +169,18 @@ def _check_destination(workspace: Path) -> None:
         raise SetupError("serverless_site_in_use")
 
 
-async def deploy_dashboard(cli: str, token: str) -> None:
+async def build_dashboard() -> Path:
     frontend = PROJECT / "frontend"
     await _install_dependencies(frontend, "vite")
     npm = shutil.which("npm")
     if not npm:
         raise SetupError("node_dependencies_missing")
     await run_process([npm, "run", "build"], frontend, "dashboard_build_failed", timeout=120)
+    return frontend / "dist"
+
+
+async def deploy_dashboard(cli: str, token: str) -> None:
+    dist = await build_dashboard()
     with tempfile.TemporaryDirectory(prefix="hotaru-dashboard-deploy-") as directory:
         workspace = Path(directory)
         shutil.copyfile(PROJECT / "tgcloud.json", workspace / "tgcloud.json")
@@ -165,7 +188,7 @@ async def deploy_dashboard(cli: str, token: str) -> None:
             target = workspace / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(PROJECT / relative, target)
-        shutil.copytree(frontend / "dist", workspace / "frontend" / "dist")
+        shutil.copytree(dist, workspace / "frontend" / "dist")
         await run_process([cli, "fetch"], workspace, "serverless_fetch_failed", token=token)
         _check_destination(workspace)
         await run_process(

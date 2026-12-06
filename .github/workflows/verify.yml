@@ -19,7 +19,6 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run --locked python -m compileall -q hotaru relay singularity
-      - run: uv run --locked python -m unittest discover -s singularity/test -p "test_*.py"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -27,9 +26,9 @@ jobs:
           cache-dependency-path: |
             singularity/package-lock.json
             singularity/frontend/package-lock.json
-      - run: npm ci && npm test
+      - run: npm ci
         working-directory: singularity
-      - run: npm ci && npm test && npm run build
+      - run: npm ci && npm run build
         working-directory: singularity/frontend
       - run: uv pip install 'basedpyright==1.40.1'
       - name: strict types

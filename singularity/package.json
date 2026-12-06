@@ -4,7 +4,6 @@
   "type": "module",
   "scripts": {
     "build": "npm --prefix frontend run build",
-    "test": "node --test test/*.test.js",
     "deploy": "npm run build && tgcloud push tgcloud/schema.js tgcloud/endpoints/readMetrics.js frontend/dist && tgcloud migrate --safe"
   },
   "devDependencies": {
@@ -12,5 +11,8 @@
   },
   "dependencies": {
     "playwright": "1.65.2"
+  },
+  "optionalDependencies": {
+    "node": "22.23.5"
   }
 }

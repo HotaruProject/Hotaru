@@ -13,17 +13,20 @@ from typing import Any
 
 from hotaru.config import load_dotenv
 from relay.firewall import trusted_scope
+from relay.inline import SERVERLESS_TOKEN_RE
 
 from .observatory import ObservatoryTelemetry
 from .setup import (
-    PROJECT, TOKEN_PATTERN, CredentialRejected, SetupError,
-    acquire_token, deploy_dashboard, run_process, serverless_cli,
+    PROJECT, CredentialRejected, SetupError,
+    deploy_dashboard, run_process, serverless_cli,
 )
 from .relay import (
     HOTARU_WEBAPP_PHOTO_URLS,
+    LOCAL_WEBAPP_PHOTO_PATH,
     get_sanctuary_app_state,
     update_bot_menu_button,
 )
+from .tunnel_dashboard import TunnelDashboard
 
 log = logging.getLogger("hotaru.singularity")
 PUBLISH_INTERVAL = 10
@@ -48,6 +51,9 @@ class SingularityKernel:
         self.webapp_link = ""
         self.webapp_registered = False
         self._detail = "starting"
+        self._fallback: TunnelDashboard | None = None
+        self._fallback_target = ""
+        self._next_serverless_attempt = 0.0
 
     @property
     def is_running(self) -> bool:
@@ -106,8 +112,12 @@ class SingularityKernel:
             return
 
         key = f"singularity-serverless-token:{bot_id}"
+        if (self._fallback is not None and self._fallback.token == inline.token
+                and time.monotonic() < self._next_serverless_attempt):
+            await self._publish_fallback(inline, owner_id)
+            return
         try:
-            await self._prepare_dashboard(workspace, bot_id, username, key)
+            await self._prepare_dashboard(workspace, bot_id, key)
             payload = {"ownerId": owner_id, "metrics": self.collector.collect(runtime)}
             snapshot.write_text(f"export default {json.dumps(payload, allow_nan=False)};\n", encoding="utf-8")
             try:
@@ -121,13 +131,46 @@ class SingularityKernel:
             self._allow_override = False
             self._reset_publication()
             raise
+        except SetupError as exc:
+            if str(exc) not in {"botfather_serverless_waitlisted", "botfather_serverless_access_required"}:
+                raise
+            self._next_serverless_attempt = time.monotonic() + BOTFATHER_RETRY_INTERVAL
+            await self._publish_fallback(inline, owner_id)
+            return
 
+        if self._fallback is not None:
+            await self._stop_fallback()
         self._last_publish = time.monotonic()
         self._detail = "ready"
         app_id = self._token.partition(":")[0]
         await self._sync_launch(runtime, bot_id, username, owner_id, f"https://{app_id}.tgcloud.ai/")
 
-    async def _prepare_dashboard(self, workspace: Path, bot_id: int, username: str, key: str) -> None:
+    async def _publish_fallback(self, inline: Any, owner_id: int) -> None:
+        fallback = self._fallback
+        if fallback is None or (fallback.token, fallback.owner_id) != (inline.token, owner_id):
+            await self._stop_fallback()
+            fallback = self._fallback = TunnelDashboard(inline.token, owner_id)
+        self._detail = "cloudflare_starting"
+        fallback.metrics = self.collector.collect(self.runtime)
+        destination = await fallback.start()
+        if destination != self._fallback_target:
+            self.webapp_link = ""
+            self.webapp_registered = False
+            self.webapp_link = await self.runtime.inline.configure_dashboard_link(
+                inline.bot_id, destination, LOCAL_WEBAPP_PHOTO_PATH.read_bytes(),
+            )
+            self._fallback_target = destination
+        self.webapp_registered = True
+        self._last_publish = time.monotonic()
+        self._detail = "cloudflare_ready"
+
+    async def _stop_fallback(self) -> None:
+        fallback, self._fallback = self._fallback, None
+        self._fallback_target = ""
+        if fallback is not None:
+            await fallback.stop()
+
+    async def _prepare_dashboard(self, workspace: Path, bot_id: int, key: str) -> None:
         if bot_id != self._verified_bot_id:
             self._reset_publication()
             if not self._cli:
@@ -137,8 +180,8 @@ class SingularityKernel:
             state = getattr(self.runtime, "state", None)
             cached = state.get_setting(key) if state is not None else None
             token = override or cached
-            if not isinstance(token, str) or not TOKEN_PATTERN.fullmatch(token):
-                token = await acquire_token(self.runtime.app, username)
+            if not isinstance(token, str) or not SERVERLESS_TOKEN_RE.fullmatch(token):
+                token = await self.runtime.inline.acquire_serverless_token(bot_id)
             await self._run_cloud(self._cli, token, workspace, "verifyBot", json.dumps({"botId": bot_id}))
             if not override and token != cached and state is not None:
                 state.set_setting(key, token)
@@ -185,6 +228,8 @@ class SingularityKernel:
         if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        await self._stop_fallback()
+        self._next_serverless_attempt = 0.0
         self._reset_publication()
 
     def _reset_publication(self) -> None:

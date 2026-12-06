@@ -264,6 +264,7 @@ wheels = [
 name = "hotaru"
 source = { editable = "." }
 dependencies = [
+    { name = "aiohttp" },
     { name = "goygram" },
     { name = "packaging" },
     { name = "psutil" },
@@ -271,6 +272,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">=3.9" },
     { name = "goygram", specifier = "==0.8.32" },
     { name = "packaging", specifier = ">=24.2" },
     { name = "psutil", specifier = ">=6.1.0" },

@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 BOTFATHER = "@BotFather"
 BOTFATHER_ID = 93372553
 USERNAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{1,28}bot", re.IGNORECASE)
+SERVERLESS_TOKEN_RE = re.compile(r"app[0-9]+:[A-Za-z0-9_-]+")
 BOT_ABOUT = "Hotaru Userbot - security-first modular userbot"
 BOT_DESCRIPTION = "Hotaru Userbot - security-first modular Telegram userbot with capability sandboxing."
 WARM_DEADLINE_SECONDS = 120.0
@@ -712,8 +713,48 @@ class InlineManager:
         try:
             with trusted_scope():
                 return await run_botfather(self.runtime.app, operation, **fields)
-        except (SetupError, OSError):
-            raise InlineError(f"BotFather Mini App could not complete {operation}") from None
+        except SetupError as exc:
+            raise InlineError(f"BotFather Mini App could not complete {operation} ({exc})") from None
+        except OSError:
+            raise InlineError(f"BotFather Mini App could not launch {operation}") from None
+
+    async def acquire_serverless_token(self, bot_id: int) -> str:
+        from singularity.setup import SetupError, run_botfather
+
+        info = self.info
+        if info is None or info.bot_id != bot_id:
+            raise SetupError("botfather_inline_bot_changed")
+        with trusted_scope():
+            token = await run_botfather(self.runtime.app, "serverless", username=info.username)
+            state = self.runtime.state
+            request_key = "inline-serverless-access-requested"
+            if isinstance(token, dict) and token.get("accessRequired") is True and state is not None:
+                if not state.get_setting(request_key):
+                    state.set_setting(request_key, True)
+                    token = await run_botfather(self.runtime.app, "serverless", username=info.username, requestAccess=True)
+        if isinstance(token, dict) and token.get("waitlisted") is True:
+            raise SetupError("botfather_serverless_waitlisted")
+        if isinstance(token, dict) and token.get("accessRequired") is True:
+            raise SetupError("botfather_serverless_access_required")
+        if not isinstance(token, str) or not SERVERLESS_TOKEN_RE.fullmatch(token):
+            raise SetupError("botfather_token_missing")
+        return token
+
+    async def configure_dashboard_link(self, bot_id: int, destination: str, cover: bytes) -> str:
+        import base64
+        from singularity.setup import SetupError, run_botfather
+
+        info = self.info
+        if info is None or info.bot_id != bot_id:
+            raise SetupError("botfather_inline_bot_changed")
+        with trusted_scope():
+            link = await run_botfather(
+                self.runtime.app, "dashboard", username=info.username, destination=destination,
+                cover=base64.b64encode(cover).decode("ascii"),
+            )
+        if link != f"https://t.me/{info.username}/dashboard":
+            raise SetupError("botfather_dashboard_link_missing")
+        return link
 
     async def _finish_bot_profile(self, info: InlineBotInfo, report: dict[str, Any]) -> None:
         for field, text, ready in (
