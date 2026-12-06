@@ -12,3 +12,9 @@ backups
 runtime.db
 *.log
 .tests
+
+.env
+**/.env
+**/.tgcloud
+**/dist
+**/node_modules

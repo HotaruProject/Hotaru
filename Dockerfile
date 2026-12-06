@@ -27,7 +27,7 @@ COPY . .
 
 RUN uv pip install --system --no-deps -e .
 
-EXPOSE 8787
+RUN npm ci --no-audit --no-fund --prefix singularity
 
 VOLUME ["/app/sanctuary", "/app/observatory"]
 

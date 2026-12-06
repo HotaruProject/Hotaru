@@ -15,7 +15,8 @@ SECRET_TEXT_RE = re.compile(
     r"(\b\d{6,12}:[A-Za-z0-9_-]{30,}\b)"
     r"|(\b[0-9a-f]{32,}\b)"
     r"|(\bsk-[A-Za-z0-9]{16,}\b)"
-    r"|(\bbot\d{6,12}:[\w-]{30,}\b)",
+    r"|(\bbot\d{6,12}:[\w-]{30,}\b)"
+    r"|(\bapp[0-9]+:[A-Za-z0-9_-]+)",
     re.IGNORECASE,
 )
 

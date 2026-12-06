@@ -98,6 +98,19 @@ export default function TelemetryPanel({ snapshot, expanded, onToggle }) {
     }
   }, [filteredEvents.length, expanded, sortKey]);
 
+  if (snapshot.source === "live" && !snapshot.system) {
+    const message = {
+      connecting: "Waiting for telemetry",
+      offline: "Telemetry unavailable",
+      locked: "Open Singularity from the owner’s Hotaru bot in Telegram",
+    }[model.status];
+    return (
+      <section className="telemetry-sheet" data-testid="system-summary" data-expanded="false">
+        <div className="telemetry-sheet-head" role="status" data-testid="telemetry-status">{message}</div>
+      </section>
+    );
+  }
+
   return (
     <section
       className="telemetry-sheet"

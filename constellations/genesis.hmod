@@ -69,32 +69,11 @@ def _webapp_button(ctx: Any) -> Optional[Any]:
     runtime = getattr(ctx, "runtime", None)
     if not runtime:
         return None
-    bot_user = ""
-    if getattr(runtime, "state", None):
-        bot_user = str(runtime.state.get_setting("inline-bot-username") or "").lstrip("@").strip()
-    if not bot_user and getattr(runtime, "inline", None) and getattr(runtime.inline, "info", None):
-        bot_user = str(getattr(runtime.inline.info, "username", "") or "").lstrip("@").strip()
-
-    short_slug = "dashboard"
     svc = getattr(runtime, "singularity", None)
-    if svc is not None:
-        short_slug = getattr(getattr(svc, "config", None), "short_name", "dashboard") or "dashboard"
+    if svc is None or not svc.is_running or not svc.webapp_link:
+        return None
+    return k.url(ctx.t("kernel.genesis.btn_webapp", "🌐 Open WebApp"), svc.webapp_link)
 
-    app_link = f"https://t.me/{bot_user}/{short_slug}" if bot_user else ""
-    tunnel_url = ""
-    if svc is not None:
-        tunnel_url = str(getattr(svc, "tunnel_url", "") or getattr(svc, "local_url", "") or "")
-    if not tunnel_url and getattr(runtime, "state", None):
-        tunnel_url = str(runtime.state.get_setting("singularity-last-tunnel-url") or "")
-
-    label = ctx.t("kernel.genesis.btn_webapp", "🌐 Open WebApp")
-    if app_link:
-        return k.url(label, app_link)
-    if tunnel_url and hasattr(k, "webapp"):
-        return k.webapp(label, tunnel_url)
-    if tunnel_url:
-        return k.url(label, tunnel_url)
-    return None
 
 
 def _finish_keyboard(ctx: Any) -> list[list[Any]]:

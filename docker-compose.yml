@@ -13,12 +13,10 @@ services:
     security_opt:
       - apparmor:unconfined
       - seccomp:unconfined
-    ports:
-      - "8787:8787"
     volumes:
       - ./sanctuary:/app/sanctuary
       - ./observatory:/app/observatory
     environment:
       - PYTHONUNBUFFERED=1
       - HOTARU_SESSION_DIR=/app
-      - DASHBOARD_PORT=8787
+      - HOTARU_DASHBOARD_TGCLOUD_TOKEN

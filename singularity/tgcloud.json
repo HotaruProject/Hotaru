@@ -1,0 +1,9 @@
+{
+  "static": {
+    "source": "frontend/dist",
+    "immutable": ["/assets/*"],
+    "headers": [
+      {"path": "/*", "set": {"Referrer-Policy": "no-referrer"}}
+    ]
+  }
+}

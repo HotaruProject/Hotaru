@@ -755,10 +755,6 @@ _ENV_MAPPINGS: dict[str, tuple[str, ...]] = {
     "net-proxy": ("HOTARU_NET_PROXY",),
     "log-chat": ("HOTARU_LOG_CHAT", "LOG_CHAT", "LOG_GROUP", "LOG_CHANNEL"),
     "singularity-enabled": ("HOTARU_DASHBOARD_ENABLED", "DASHBOARD_ENABLED"),
-    "singularity-port": ("HOTARU_DASHBOARD_PORT", "DASHBOARD_PORT"),
-    "singularity-mode": ("HOTARU_DASHBOARD_MODE", "DASHBOARD_MODE"),
-    "singularity-tunnel": ("HOTARU_DASHBOARD_TUNNEL", "DASHBOARD_TUNNEL"),
-    "singularity-auto-botfather": ("HOTARU_DASHBOARD_AUTO_BOTFATHER", "DASHBOARD_AUTO_BOTFATHER"),
 }
 
 
@@ -789,11 +785,6 @@ class RuntimeConfig:
     environment: str = "production"
     sandbox: str = "auto"
     singularity_enabled: bool = True
-    singularity_port: int = 0
-    singularity_mode: str = "live"
-    singularity_tunnel: bool = True
-    singularity_auto_botfather: bool = True
-    singularity_short_name: str = "dashboard"
     weboff: bool = False
     tg_proxy: str | None = field(default=None, repr=False)
     net_proxy: str | None = field(default=None, repr=False)
@@ -807,7 +798,7 @@ class RuntimeConfig:
         state = StateStore(path)
         try:
             values: dict[str, Any] = {}
-            for setting_key in ("api-id", "api-hash", "bot-token", "owner-id", "log-chat", "prefix", "session-name", "session-dir", "backup-keep", "inline-enabled", "log-level", "environment", "sandbox", "singularity-enabled", "singularity-port", "singularity-mode", "singularity-tunnel", "singularity-auto-botfather", "tg-proxy", "net-proxy"):
+            for setting_key in ("api-id", "api-hash", "bot-token", "owner-id", "log-chat", "prefix", "session-name", "session-dir", "backup-keep", "inline-enabled", "log-level", "environment", "sandbox", "singularity-enabled", "tg-proxy", "net-proxy"):
                 raw_env = _resolve_env(setting_key, dotenv) if discover else None
                 if raw_env is not None:
                     if setting_key == "api-id":
@@ -815,19 +806,19 @@ class RuntimeConfig:
                             val = int(raw_env)
                         except ValueError:
                             val = None
-                    elif setting_key in {"owner-id", "log-chat", "backup-keep", "singularity-port"}:
+                    elif setting_key in {"owner-id", "log-chat", "backup-keep"}:
                         try:
                             val = int(raw_env)
                         except ValueError:
                             val = None
-                    elif setting_key in {"inline-enabled", "singularity-enabled", "singularity-tunnel", "singularity-auto-botfather"}:
+                    elif setting_key in {"inline-enabled", "singularity-enabled"}:
                         try:
                             val = BooleanValidator().validate(raw_env)
                         except ConfigValidationError:
                             val = True
                     elif setting_key == "log-level":
                         val = raw_env.upper()
-                    elif setting_key in {"environment", "singularity-mode"}:
+                    elif setting_key == "environment":
                         val = raw_env.lower()
                     elif setting_key == "sandbox":
                         val = raw_env.strip().lower()
@@ -893,10 +884,6 @@ class RuntimeConfig:
                 environment=str(values["environment"]),
                 sandbox=str(values.get("sandbox") or "auto"),
                 singularity_enabled=bool(True if values.get("singularity-enabled") is None else values["singularity-enabled"]),
-                singularity_port=int(values.get("singularity-port") or 0),
-                singularity_mode=str(values.get("singularity-mode") or "live"),
-                singularity_tunnel=bool(True if values.get("singularity-tunnel") is None else values["singularity-tunnel"]),
-                singularity_auto_botfather=bool(True if values.get("singularity-auto-botfather") is None else values["singularity-auto-botfather"]),
                 tg_proxy=str(values["tg-proxy"]) if values.get("tg-proxy") else None,
                 net_proxy=str(values["net-proxy"]) if values.get("net-proxy") else None,
             )
@@ -947,9 +934,6 @@ class RuntimeConfig:
             "log_level": self.log_level,
             "environment": self.environment,
             "singularity_enabled": self.singularity_enabled,
-            "singularity_port": self.singularity_port,
-            "singularity_mode": self.singularity_mode,
-            "singularity_tunnel": self.singularity_tunnel,
             "tg_proxy": self._proxy_view(self.tg_proxy, mask_secrets),
             "net_proxy": self._proxy_view(self.net_proxy, mask_secrets),
         }
@@ -1017,27 +1001,6 @@ CORE_SCHEMA = ConfigSchema({
         validator=BooleanValidator(default=True),
         default=True,
         description="Enable Singularity Black Hole web dashboard",
-        category="Singularity",
-    ),
-    "singularity-port": ConfigField(
-        key="singularity-port",
-        validator=IntegerValidator(default=0, minimum=0, maximum=65535),
-        default=0,
-        description="Local TCP port for Singularity web dashboard",
-        category="Singularity",
-    ),
-    "singularity-tunnel": ConfigField(
-        key="singularity-tunnel",
-        validator=BooleanValidator(default=True),
-        default=True,
-        description="Expose Singularity via Cloudflare Quick Tunnel",
-        category="Singularity",
-    ),
-    "singularity-auto-botfather": ConfigField(
-        key="singularity-auto-botfather",
-        validator=BooleanValidator(default=True),
-        default=True,
-        description="Automatically register and update Mini App URL in @BotFather on startup",
         category="Singularity",
     ),
 })

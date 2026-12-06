@@ -29,4 +29,3 @@ packages = ["hotaru", "relay", "singularity"]
 [tool.hatch.build.targets.wheel.force-include]
 "constellations" = "hotaru/constellations"
 "lexicon" = "hotaru/lexicon"
-"singularity/assets" = "singularity/assets"

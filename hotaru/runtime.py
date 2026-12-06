@@ -3323,24 +3323,14 @@ class Runtime:
             except Exception as exc:
                 log.warning("Singularity startup skipped: %s", exc)
 
-    async def sync_web_app(self, clean_bot: str | None = None, force: bool = False) -> dict[str, Any]:
-        if not getattr(self.config, "singularity_enabled", True) or getattr(self.config, "weboff", False):
+    async def sync_web_app(self) -> dict[str, Any]:
+        if not self.config.singularity_enabled or self.config.weboff:
             return {}
-        svc = getattr(self, "singularity", None)
-        if svc is None and hasattr(self, "_start_singularity"):
+        if self.singularity is None:
             await self._start_singularity()
-            svc = getattr(self, "singularity", None)
-        ready_info: dict[str, Any] = {}
-        if svc is not None and hasattr(svc, "ensure_ready"):
-            ready_info = await svc.ensure_ready()
-            tunnel_url = str(ready_info.get("tunnel_url") or getattr(svc, "tunnel_url", "") or "")
-            if tunnel_url.startswith("https://"):
-                try:
-                    from singularity.relay import sync_all_accounts_menu_button
-                    await sync_all_accounts_menu_button(self, tunnel_url)
-                except Exception:
-                    pass
-        return ready_info
+        if self.singularity is None:
+            return {}
+        return await self.singularity.ensure_ready()
 
     async def _stop_singularity(self) -> None:
         svc = self.singularity

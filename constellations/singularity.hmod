@@ -8,9 +8,6 @@ HOTARU = {
 
 from typing import Any
 
-from singularity.relay import resolve_inline_banner_url
-
-
 def _tr(ctx: Any, key: str, fallback: str, **kwargs: Any) -> str:
     try:
         val = ctx.t(key, **kwargs)
@@ -36,7 +33,6 @@ async def command_dash(ctx: Any, invocation: Any) -> None:
     svc = getattr(runtime, "singularity", None)
 
     app_link = str(ready_info.get("app_link") or "").strip()
-    tunnel_url = str(ready_info.get("tunnel_url") or "").strip()
 
     probe_online = bool(ready_info.get("running") if ready_info else (svc is not None and svc.is_running))
     registered = bool(ready_info.get("registered") if ready_info else (svc is not None and svc.webapp_registered))
@@ -63,13 +59,11 @@ async def command_dash(ctx: Any, invocation: Any) -> None:
     launch_url = app_link
     k = ctx.screens
     buttons: list[list[dict[str, Any]]] = []
-    if launch_url and probe_online:
+    if launch_url and probe_online and registered:
         buttons.append([k.url(open_label, launch_url, style="primary")])
     buttons.append([k.close()])
 
     banner_url = ready_info.get("banner_url")
-    if not banner_url:
-        banner_url = await resolve_inline_banner_url(tunnel_url or None)
     if not banner_url:
         banner_url = "https://raw.githubusercontent.com/HotaruProject/Hotaru/develop/singularity/assets/WebApp.jpg"
 

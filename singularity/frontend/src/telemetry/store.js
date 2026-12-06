@@ -43,12 +43,15 @@ function createInitialDebugEvents(now = Date.now()) {
 
 function createInitialSnapshot(mode) {
   const now = Date.now();
+  if (mode === "live") {
+    return { seq: 0, timestamp: now, source: "live", connectionStatus: "connecting" };
+  }
   return {
     seq: 0,
     timestamp: now,
     source: mode,
-    collector: mode === "mock" ? "mock.probe" : "node.probe",
-    connectionStatus: mode === "mock" ? "mock" : "connecting",
+    collector: "mock.probe",
+    connectionStatus: "mock",
     system: {
       cpuPercent: 16.4,
       cpuCores: 8,
@@ -91,13 +94,7 @@ export class MetricsStore {
     const initialMode =
       String(options.mode || "live").toLowerCase() === "mock" ? "mock" : "live";
     this._mode = initialMode;
-    this._sessionToken = options.sessionToken || "";
-    this._wsFactory =
-      options.wsFactory ||
-      ((url) => (typeof WebSocket !== "undefined" ? new WebSocket(url) : null));
-    this._fetch =
-      options.fetchImpl ||
-      (typeof fetch !== "undefined" ? fetch.bind(globalThis) : null);
+    this._readMetrics = options.readMetrics || readServerlessMetrics;
     this._mockIntervalMs = Number(options.mockIntervalMs ?? 1100);
     this._pollIntervalMs = Number(options.pollIntervalMs ?? 2000);
 
@@ -105,12 +102,9 @@ export class MetricsStore {
     this._snapshot = createInitialSnapshot(initialMode);
     this._listeners = new Set();
 
-    this._ws = null;
     this._mockTimer = null;
-    this._reconnectTimer = null;
     this._pollTimer = null;
-    this._reconnectAttempts = 0;
-    this._destroyed = false;
+    this._generation = 0;
     this._mockTick = 0;
 
     if (options.autoStart !== false) {
@@ -128,10 +122,6 @@ export class MetricsStore {
 
   getSnapshot() {
     return this._snapshot;
-  }
-
-  setSessionToken(token) {
-    this._sessionToken = token || "";
   }
 
   subscribe(listener) {
@@ -157,54 +147,27 @@ export class MetricsStore {
     if (this._mode === normalized) {
       return this._mode;
     }
-    this._stopTransports();
+    this.stop();
     this._mode = normalized;
-    this._snapshot = {
-      ...this._snapshot,
-      source: normalized,
-      connectionStatus: normalized === "mock" ? "mock" : "connecting",
-    };
+    this._snapshot = createInitialSnapshot(normalized);
     this._notify();
-    if (!this._destroyed) {
-      this.start();
-    }
+    this.start();
     return this._mode;
   }
 
   start() {
-    this._stopTransports();
-    if (this._destroyed) return;
+    this.stop();
     if (this._mode === "mock") {
       this._startMockGenerator();
     } else {
-      this._startLiveConnection();
+      this._poll(this._generation);
     }
   }
 
-  _stopTransports() {
-    if (this._mockTimer) {
-      clearInterval(this._mockTimer);
-      this._mockTimer = null;
-    }
-    if (this._reconnectTimer) {
-      clearTimeout(this._reconnectTimer);
-      this._reconnectTimer = null;
-    }
-    if (this._pollTimer) {
-      clearInterval(this._pollTimer);
-      this._pollTimer = null;
-    }
-    if (this._ws) {
-      const ws = this._ws;
-      this._ws = null;
-      try {
-        ws.onopen = null;
-        ws.onmessage = null;
-        ws.onerror = null;
-        ws.onclose = null;
-        ws.close();
-      } catch {}
-    }
+  stop() {
+    this._generation += 1;
+    clearTimeout(this._pollTimer);
+    clearInterval(this._mockTimer);
   }
 
   _startMockGenerator() {
@@ -283,220 +246,56 @@ export class MetricsStore {
     this._mockTimer = setInterval(stepMock, this._mockIntervalMs);
   }
 
-  _getStoredSessionToken() {
-    if (this._sessionToken) return this._sessionToken;
+  async _poll(generation) {
+    let status = "offline";
+    let metrics;
     try {
-      if (typeof window !== "undefined") {
-        const cfgToken = window.__SINGULARITY_CONFIG__?.sessionToken;
-        if (cfgToken) return cfgToken;
-        const stored = window.sessionStorage?.getItem("singularity_session_token");
-        if (stored) return stored;
+      const result = await this._readMetrics();
+      metrics = result?.metrics;
+      if (metrics) status = "connected";
+    } catch (error) {
+      if (error?.type === "UNAUTHORIZED" || error?.parameters?.code === "OWNER_ONLY") {
+        status = "locked";
       }
-    } catch {}
-    return "";
-  }
+    }
 
-  _getStoredInitData() {
-    try {
-      if (typeof window !== "undefined") {
-        if (window.Telegram?.WebApp?.initData) {
-          return window.Telegram.WebApp.initData;
-        }
-        const stored = window.sessionStorage?.getItem("singularity_init_data");
-        if (stored) return stored;
-        const qp = new URLSearchParams(window.location.search);
-        if (qp.get("initData")) return qp.get("initData");
-        const hp = new URLSearchParams(window.location.hash.slice(1));
-        if (hp.get("tgWebAppData")) return hp.get("tgWebAppData");
-      }
-    } catch {}
-    return "";
-  }
-
-  async _tryReverifySession() {
-    if (!this._fetch) return false;
-    const initData = this._getStoredInitData();
-    if (!initData) return false;
-    try {
-      const resp = await this._fetch("/api/auth/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ initData }),
-      });
-      if (!resp.ok) return false;
-      const data = await resp.json();
-      if (data && data.ok && data.sessionToken) {
-        this._sessionToken = data.sessionToken;
-        try {
-          window.sessionStorage?.setItem(
-            "singularity_session_token",
-            data.sessionToken
-          );
-        } catch {}
-        return true;
-      }
-    } catch {}
-    return false;
-  }
-
-  _ingestLivePayload(metrics, status = "connected") {
-    if (!metrics || typeof metrics !== "object") return;
+    if (generation !== this._generation) return;
     this._seq += 1;
-    const prev = this._snapshot;
     this._snapshot = {
+      ...createInitialSnapshot("live"),
+      ...metrics,
       seq: this._seq,
-      timestamp: Number(metrics.timestamp || Date.now()),
-      source: "live",
       connectionStatus: status,
-      collector: metrics.collector || "node.probe",
-      system: {
-        ...prev.system,
-        ...(metrics.system || {}),
-      },
-      userbot: {
-        ...prev.userbot,
-        ...(metrics.userbot || {}),
-      },
-      debugEvents: Array.isArray(metrics.debugEvents)
-        ? metrics.debugEvents
-        : prev.debugEvents,
     };
     this._notify();
-  }
 
-  async _pollHttpOnce() {
-    if (!this._fetch || this._mode !== "live" || this._destroyed) return false;
-    const headers = {};
-    const token = this._getStoredSessionToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    if (status !== "locked" && generation === this._generation) {
+      this._pollTimer = setTimeout(() => this._poll(generation), this._pollIntervalMs);
     }
-    try {
-      const res = await this._fetch("/api/metrics", {
-        method: "GET",
-        headers,
-        credentials: "include",
-      });
-      if (res.status === 403) {
-        const refreshed = await this._tryReverifySession();
-        if (refreshed) {
-          return this._pollHttpOnce();
-        }
-        return false;
-      }
-      if (!res.ok) return false;
-      const body = await res.json();
-      if (body && body.ok && body.metrics) {
-        const wsOpen = Boolean(this._ws && this._ws.readyState === 1);
-        this._ingestLivePayload(
-          body.metrics,
-          wsOpen ? "connected" : "polling"
-        );
-        if (!wsOpen && !this._ws) {
-          this._openWebSocket();
-        }
-        return true;
-      }
-    } catch {}
-    return false;
-  }
-
-  _buildWsUrl() {
-    if (typeof window === "undefined") {
-      return "ws://127.0.0.1:8787/ws/metrics";
-    }
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const url = new URL(`${proto}//${window.location.host}/ws/metrics`);
-    const token = this._getStoredSessionToken();
-    if (token) {
-      url.searchParams.set("session", token);
-    }
-    return url.toString();
-  }
-
-  _scheduleReconnect() {
-    if (this._destroyed || this._mode !== "live" || this._reconnectTimer) return;
-    this._reconnectAttempts += 1;
-    const delay = Math.min(
-      3000,
-      400 * Math.pow(1.5, Math.min(5, this._reconnectAttempts - 1))
-    );
-
-    if (this._snapshot.connectionStatus !== "reconnecting") {
-      this._snapshot = {
-        ...this._snapshot,
-        connectionStatus: "reconnecting",
-      };
-      this._notify();
-    }
-
-    this._reconnectTimer = setTimeout(async () => {
-      this._reconnectTimer = null;
-      if (this._destroyed || this._mode !== "live") return;
-      await this._tryReverifySession();
-      this._openWebSocket();
-    }, delay);
-  }
-
-  _startLiveConnection() {
-    this._pollHttpOnce();
-    this._openWebSocket();
-    this._pollTimer = setInterval(() => {
-      if (!this._ws || this._ws.readyState !== 1) {
-        this._pollHttpOnce();
-      }
-    }, this._pollIntervalMs);
-  }
-
-  _openWebSocket() {
-    if (this._destroyed || this._mode !== "live") return;
-    let ws;
-    try {
-      ws = this._wsFactory(this._buildWsUrl());
-    } catch {
-      this._scheduleReconnect();
-      return;
-    }
-    if (!ws) return;
-    this._ws = ws;
-
-    ws.onopen = () => {
-      this._reconnectAttempts = 0;
-      this._snapshot = {
-        ...this._snapshot,
-        connectionStatus: "connected",
-      };
-      this._notify();
-    };
-
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(String(event.data));
-        if (
-          (msg.type === "hello" || msg.type === "metrics") &&
-          msg.metrics
-        ) {
-          this._ingestLivePayload(msg.metrics, "connected");
-        }
-      } catch {}
-    };
-
-    ws.onerror = () => {};
-
-    ws.onclose = () => {
-      if (this._ws === ws) {
-        this._ws = null;
-      }
-      if (!this._destroyed && this._mode === "live") {
-        this._scheduleReconnect();
-      }
-    };
   }
 
   destroy() {
-    this._destroyed = true;
-    this._stopTransports();
+    this.stop();
     this._listeners.clear();
   }
+}
+
+export function readServerlessMetrics() {
+  const webApp = globalThis.Telegram?.WebApp;
+  if (!webApp?.initData || !webApp.Serverless?.call) {
+    return Promise.reject({ type: "UNAUTHORIZED" });
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Telemetry request timed out")), 8000);
+    try {
+      webApp.Serverless.call("readMetrics", (error, result) => {
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve(result);
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      reject(error);
+    }
+  });
 }

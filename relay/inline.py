@@ -741,8 +741,6 @@ class InlineManager:
                         self.runtime.observatory.emit("inline", "configure_failed", username=info.username)
         else:
             asyncio.create_task(self._tune_bot(info), name="hotaru:tune-bot")
-        if hasattr(self.runtime, "sync_web_app"):
-            asyncio.create_task(self.runtime.sync_web_app(clean_bot=info.username), name="hotaru:sync-webapp")
         return info
 
     async def _tune_bot(self, info: InlineBotInfo) -> dict[str, Any]:

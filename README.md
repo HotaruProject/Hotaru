@@ -43,7 +43,22 @@ Hotaru uses GoyGram for MTProto transport, combining an asynchronous Python inte
 
 ### Web dashboard and Telegram Mini App
 
-The embedded Singularity interface runs on Node.js and Vite. It exposes system metrics, logs, and module management locally on port 8787. When enabled, Hotaru opens a Cloudflare Horizon tunnel and registers with BotFather so you can open the control panel as a native Mini App in Telegram.
+Telegram Serverless hosts Singularity on Hotaru’s existing inline bot. Hotaru collects system metrics and Observatory events locally and publishes the latest snapshot to that bot’s Serverless database. Only the Telegram account that owns the Hotaru instance can read it.
+
+1. In @BotFather, enable Serverless on the existing Hotaru inline bot and get its CLI access token from **Serverless → CLI Access**.
+2. Set `HOTARU_DASHBOARD_TGCLOUD_TOKEN` in the Hotaru process environment or in `sanctuary/.env`. From the checkout, install the locked dependencies and deploy:
+
+   ```bash
+   npm ci --prefix singularity
+   npm ci --prefix singularity/frontend
+   TGCLOUD_TOKEN="$HOTARU_DASHBOARD_TGCLOUD_TOKEN" npm --prefix singularity run deploy
+   ```
+
+   Set the variable in the deployment shell as well if your runtime reads it from `sanctuary/.env`.
+
+3. Restart Hotaru, run `.dash`, and open **Singularity** in the inline bot’s chat. Hotaru uses Telegram’s generated host for the menu button automatically. Start a private chat with the bot if Telegram asks.
+
+The deployment includes the website, schema, and Mini App read endpoint. Hotaru receives bot updates through MTProto. Leave the Bot API webhook unset and skip `tgcloud webhook sync`. On an inline bot with an existing Serverless project, review its schema before deploying since Telegram stores one schema per bot.
 
 ### Encrypted master vault
 
@@ -128,7 +143,7 @@ Send these from your account in any Telegram chat:
 | --- | --- |
 | `.help` | Open the interactive module catalog and help cards |
 | `.ping` | Check MTProto gateway latency and connection health |
-| `.dash` | Generate the Singularity panel link and launch the Telegram Mini App |
+| `.dash` | Open the existing inline bot’s Singularity Mini App |
 | `.addaccount` | Add another Telegram account to the supervisor pool |
 | `.shield` | View API call rates and adjust FloodWait protection |
 | `.config` | Open the interactive runtime settings editor |

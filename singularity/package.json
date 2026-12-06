@@ -1,0 +1,13 @@
+{
+  "name": "hotaru-singularity",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm --prefix frontend run build",
+    "test": "node --test test/*.test.js",
+    "deploy": "npm run build && tgcloud push tgcloud/schema.js tgcloud/endpoints/readMetrics.js frontend/dist && tgcloud migrate --safe"
+  },
+  "devDependencies": {
+    "@tgcloud/cli": "0.2.0"
+  }
+}
