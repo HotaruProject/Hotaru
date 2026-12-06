@@ -296,10 +296,12 @@ async function configureDirectLink(page, request) {
       const chooser = page.waitForEvent("filechooser", { timeout: 5000 });
       await click(photo);
       await (await chooser).setFiles({ name: "Hotaru.jpg", mimeType: "image/jpeg", buffer: Buffer.from(cover, "base64") });
+      await photo.first().waitFor({ state: "hidden", timeout: 15_000 });
     }
   }
   const action = editing ? /^(Save( Changes)?|Apply|Done)$/i : /^Create$/i;
   if (!await pressMainButton(page, action)) await click(page.getByRole("button", { name: action }));
+  if (!editing) await page.locator('input[name="short_name"]').waitFor({ state: "hidden", timeout: 12_000 });
   await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
 
   await page.goto(request.url, { waitUntil: "domcontentloaded" });
