@@ -45,20 +45,9 @@ Hotaru uses GoyGram for MTProto transport, combining an asynchronous Python inte
 
 Telegram Serverless hosts Singularity on Hotaru’s existing inline bot. Hotaru collects system metrics and Observatory events locally and publishes the latest snapshot to that bot’s Serverless database. Only the Telegram account that owns the Hotaru instance can read it.
 
-1. In @BotFather, enable Serverless on the existing Hotaru inline bot and get its CLI access token from **Serverless → CLI Access**.
-2. Set `HOTARU_DASHBOARD_TGCLOUD_TOKEN` in the Hotaru process environment or in `sanctuary/.env`. From the checkout, install the locked dependencies and deploy:
+Hotaru opens the official @BotFather Mini App with the existing Telegram session. It selects the inline bot, enables Serverless when Telegram offers the switch, reads its CLI token, and saves the verified token in encrypted state. It then builds and deploys the dashboard without asking for a token or URL. Run `.dash` to open it. Telegram must have granted Serverless access to the bot.
 
-   ```bash
-   npm ci --prefix singularity
-   npm ci --prefix singularity/frontend
-   TGCLOUD_TOKEN="$HOTARU_DASHBOARD_TGCLOUD_TOKEN" npm --prefix singularity run deploy
-   ```
-
-   Set the variable in the deployment shell as well if your runtime reads it from `sanctuary/.env`.
-
-3. Restart Hotaru, run `.dash`, and open **Singularity** in the inline bot’s chat. Hotaru uses Telegram’s generated host for the menu button automatically. Start a private chat with the bot if Telegram asks.
-
-The deployment includes the website, schema, and Mini App read endpoint. Hotaru receives bot updates through MTProto. Leave the Bot API webhook unset and skip `tgcloud webhook sync`. On an inline bot with an existing Serverless project, review its schema before deploying since Telegram stores one schema per bot.
+Dashboard setup uses Node.js 20+ and Chromium. Docker includes Chromium. On other installs Hotaru uses an installed Chromium or downloads Playwright's browser on first setup. The deployment keeps the bot's MTProto update transport and only publishes the dashboard.
 
 ### Encrypted master vault
 
