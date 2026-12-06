@@ -103,9 +103,7 @@ async def _botfather_url(app: Any) -> str:
     return url
 
 
-async def acquire_token(app: Any, username: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", username):
-        raise SetupError("inline_bot_invalid")
+async def run_botfather(app: Any, operation: str, **fields: Any) -> Any:
     await _install_dependencies(PROJECT, "playwright")
     node = shutil.which("node")
     if not node:
@@ -123,13 +121,20 @@ async def acquire_token(app: Any, username: str) -> str:
         raise
     except Exception:
         raise SetupError("botfather_webview_missing") from None
-    data = json.dumps({"url": url, "username": username, "executablePath": browser}).encode()
+    data = json.dumps({"url": url, "executablePath": browser, "operation": operation, **fields}).encode()
     output = await run_process(
-        [node, str(PROJECT / "botfather.js")], PROJECT, "botfather_serverless_unavailable",
+        [node, str(PROJECT / "botfather.js")], PROJECT, f"botfather_{operation}_unavailable",
         data=data, timeout=70,
     )
-    token = output.decode().strip()
-    if not TOKEN_PATTERN.fullmatch(token):
+    try:
+        return json.loads(output)
+    except ValueError:
+        raise SetupError(f"botfather_{operation}_invalid_response") from None
+
+
+async def acquire_token(app: Any, username: str) -> str:
+    token = await run_botfather(app, "serverless", username=username)
+    if not isinstance(token, str) or not TOKEN_PATTERN.fullmatch(token):
         raise SetupError("botfather_token_missing")
     return token
 

@@ -45,7 +45,7 @@ Hotaru uses GoyGram for MTProto transport, combining an asynchronous Python inte
 
 Telegram Serverless hosts Singularity on Hotaru’s existing inline bot. Hotaru collects system metrics and Observatory events locally and publishes the latest snapshot to that bot’s Serverless database. Only the Telegram account that owns the Hotaru instance can read it.
 
-Hotaru opens the official @BotFather Mini App with the existing Telegram session. It selects the inline bot, enables Serverless when Telegram offers the switch, reads its CLI token, and saves the verified token in encrypted state. It then builds and deploys the dashboard without asking for a token or URL. Run `.dash` to open it. Telegram must have granted Serverless access to the bot.
+Hotaru opens the official @BotFather Mini App through the existing Telegram session. It finds or creates the inline bot, reads its Bot API token and configures inline mode and feedback without sending chat commands to BotFather. The same Mini App provides the Serverless CLI token, which Hotaru verifies against the inline bot and saves in encrypted state. It then builds and deploys the dashboard without asking for a token or URL. Run `.dash` to open it. Telegram must have granted Serverless access to the bot.
 
 Dashboard setup uses Node.js 20+ and Chromium. Docker includes Chromium. On other installs Hotaru uses an installed Chromium or downloads Playwright's browser on first setup. The deployment keeps the bot's MTProto update transport and only publishes the dashboard.
 
@@ -66,7 +66,7 @@ A single Hotaru instance can run multiple accounts concurrently. The supervisor 
 - Linux (x86_64 or aarch64)
 - Python 3.13 or newer
 - Telegram API ID and API Hash from [my.telegram.org](https://my.telegram.org)
-- Bot token from [@BotFather](https://t.me/BotFather) for inline UI and Mini App access
+- A Telegram account that can manage its inline bot through [@BotFather](https://t.me/BotFather)
 - `uv` package manager (installed automatically by the setup script)
 
 ## Installation

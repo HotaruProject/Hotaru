@@ -5,7 +5,6 @@ import logging
 import re
 import secrets
 import shutil
-import string
 import struct
 import subprocess
 import time
@@ -23,13 +22,10 @@ log = logging.getLogger(__name__)
 
 BOTFATHER = "@BotFather"
 BOTFATHER_ID = 93372553
-TOKEN_RE = re.compile(r"\d{6,}:[A-Za-z0-9_-]{35}")
-USERNAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{2,31}bot$", re.IGNORECASE)
+USERNAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{1,28}bot", re.IGNORECASE)
+BOT_ABOUT = "Hotaru Userbot - security-first modular userbot"
+BOT_DESCRIPTION = "Hotaru Userbot - security-first modular Telegram userbot with capability sandboxing."
 WARM_DEADLINE_SECONDS = 120.0
-
-
-_ROOTS = ("nova", "luna", "aero", "flux", "zeno", "pulse", "echo", "spark", "sol", "iris", "drift", "blaze", "star", "glow", "prism", "cyber", "silk", "mist", "frost", "hyper", "neon", "nexus", "orbit", "quantum", "stellar", "umbra", "astral", "zenith")
-_STEMS = ("ray", "flow", "dash", "link", "arc", "wave", "sync", "byte", "mesh", "gate", "run", "sky", "core", "node", "shift", "beam")
 
 
 class InlineError(RuntimeError):
@@ -55,32 +51,6 @@ class InlineBotInfo:
     token: str
     username: str
     bot_id: int
-
-
-def _token_in(message: dict[str, Any]) -> str | None:
-    import json
-
-    parts = message.get("parts")
-    for part in cast('list[Any]', parts) if isinstance(parts, list) else [message]:
-        if not isinstance(part, dict):
-            continue
-        item = cast('dict[str, Any]', part)
-        texts = [str(item.get("message") or "")]
-        entities = item.get("entities")
-        for entity in cast('list[Any]', entities) if isinstance(entities, list) else []:
-            if isinstance(entity, dict) and isinstance(cast('dict[str, Any]', entity).get("url"), str):
-                texts.append(cast('dict[str, Any]', entity)["url"])
-        markup = item.get("reply_markup")
-        rows = cast('dict[str, Any]', markup).get("rows") if isinstance(markup, dict) else None
-        for row in cast('list[Any]', rows) if isinstance(rows, list) else []:
-            buttons = cast('dict[str, Any]', row).get("buttons") if isinstance(row, dict) else None
-            for button in cast('list[Any]', buttons) if isinstance(buttons, list) else []:
-                texts.append(json.dumps(button, default=str))
-        for text in texts:
-            match = TOKEN_RE.search(text)
-            if match is not None:
-                return match.group(0)
-    return None
 
 
 def _merge(messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -675,18 +645,12 @@ class InlineManager:
         cfg = getattr(self.runtime.config, "owner_id", None)
         return cfg if isinstance(cfg, int) and cfg > 0 else None
 
-    def _persist(self, info: InlineBotInfo) -> None:
+    def _save_credentials(self, info: InlineBotInfo) -> None:
         state = self.runtime.state
-        if state is None:
-            self.info = info
-            return
-        state.set_setting("inline-bot-token", info.token)
-        state.set_setting("inline-bot-username", info.username)
-        state.set_setting("inline-bot-id", info.bot_id)
-        owner = self._owner_id()
-        if owner is not None and state.get_setting("owner-id") is None:
-            state.set_setting("owner-id", owner)
-        self.info = info
+        if state is not None:
+            state.set_setting("inline-bot-token", info.token)
+            state.set_setting("inline-bot-username", info.username)
+            state.set_setting("inline-bot-id", info.bot_id)
 
     async def ensure_bot(self, *, allow_create: bool = True) -> InlineBotInfo:
         state = self.runtime.state
@@ -700,48 +664,69 @@ class InlineManager:
             stored_id = state.get_setting("inline-bot-id")
             info = None
             recovered = False
+            created = False
             if token:
                 try:
-                    info = await self.getbot(str(token))
-                    if stored_id is not None and info.bot_id != int(stored_id):
-                        info = None
-                        recovered = True
+                    candidate = await self._inspect_bot(str(token))
+                    if stored_id is None or candidate.bot_id == int(stored_id):
+                        info = candidate
                 except InlineError:
-                    info = None
-                    recovered = True
-                    state.set_setting("inline-bot-token", None)
+                    pass
             if info is None:
-                found = await self._find_existing_bot()
-                if found is not None:
-                    info = found
-                    recovered = True
-            if info is None and allow_create:
+                info = await self._find_existing_bot()
+                recovered = info is not None
+            if info is None and allow_create and stored_id is None:
                 self._create_gate()
                 info = await self._create_bot()
+                created = True
             if info is None:
-                raise InlineError("no inline bot available: nothing stored, nothing found, creation disabled")
-            self._persist(info)
-        if recovered:
-            tune_report: dict[str, Any] = {}
-            try:
-                tune_report = await asyncio.wait_for(self._tune_bot(info), timeout=10.0) or {}
-            except Exception:
-                if self.runtime.observatory is not None:
-                    self.runtime.observatory.emit("inline", "tune_failed", username=info.username)
-            needs_inline = not tune_report.get("inline_ready", False)
-            needs_about = not tune_report.get("about_ready", False)
-            needs_desc = not tune_report.get("desc_ready", False)
-            needs_banner = not tune_report.get("banner_ready", True)
-            if needs_inline or needs_about or needs_desc or needs_banner:
+                raise InlineError("the existing inline bot is unavailable in the BotFather Mini App")
+            if stored_id is not None and info.bot_id != int(stored_id):
+                raise InlineError("the BotFather Mini App returned a different bot")
+            pending = f"inline-config-pending:{info.bot_id}"
+            if created:
+                state.set_setting(pending, True)
+            self._save_credentials(info)
+            state.set_setting("inline-bot-creation-pending", None)
+
+            if created or recovered or state.get_setting(pending):
                 try:
-                    async with BotFatherGuard(self.runtime.app), BotFatherConversation(self.runtime.app) as conv:
-                        await self._configure(conv, info.username, bot_id=info.bot_id, skip_inline=not needs_inline, skip_about=not needs_about, skip_desc=not needs_desc, skip_banner=not needs_banner)
+                    report = await asyncio.wait_for(self._tune_bot(info), timeout=10.0)
                 except Exception:
-                    if self.runtime.observatory is not None:
-                        self.runtime.observatory.emit("inline", "configure_failed", username=info.username)
-        else:
-            asyncio.create_task(self._tune_bot(info), name="hotaru:tune-bot")
+                    report = {}
+                if not report.get("inline_ready") or state.get_setting(pending):
+                    state.set_setting(pending, True)
+                    configured = await self._botfather("inline", username=info.username, placeholder=self.inline_placeholder)
+                    if configured is not True:
+                        raise InlineError("BotFather Mini App did not confirm inline settings")
+                    state.set_setting(pending, None)
+                asyncio.create_task(self._finish_bot_profile(info, report), name="hotaru:brand-bot")
+            else:
+                asyncio.create_task(self._tune_bot(info), name="hotaru:tune-bot")
+            self.info = info
         return info
+
+    async def _botfather(self, operation: str, **fields: Any) -> Any:
+        from singularity.setup import SetupError, run_botfather
+
+        try:
+            with trusted_scope():
+                return await run_botfather(self.runtime.app, operation, **fields)
+        except (SetupError, OSError):
+            raise InlineError(f"BotFather Mini App could not complete {operation}") from None
+
+    async def _finish_bot_profile(self, info: InlineBotInfo, report: dict[str, Any]) -> None:
+        for field, text, ready in (
+            ("about", BOT_ABOUT, "about_ready"),
+            ("description", BOT_DESCRIPTION, "desc_ready"),
+        ):
+            if not report.get(ready):
+                try:
+                    await self._botfather("profile", username=info.username, field=field, text=text)
+                except InlineError:
+                    log.debug("BotFather Mini App could not update the bot %s", field)
+        if not report.get("banner_ready"):
+            await self._apply_bot_banner(info)
 
     async def _tune_bot(self, info: InlineBotInfo) -> dict[str, Any]:
         from goygram import GoyGram
@@ -756,8 +741,6 @@ class InlineManager:
             report["inline_ready"] = bool(me_dict.get("supports_inline_queries"))
             await self._inspect_webhook(app)
             expected_name = "Hotaru Userbot"
-            expected_short_desc = "Hotaru Userbot - security-first modular userbot"
-            expected_desc = "Hotaru Userbot - security-first modular Telegram userbot with capability sandboxing."
             expected_cmds = [
                 {"command": "start", "description": "Hotaru Userbot"},
                 {"command": "github", "description": "GitHub Repository"},
@@ -783,7 +766,7 @@ class InlineManager:
                     curr_sdesc = str(res_sdesc.get("short_description") or "")
             except Exception:
                 pass
-            if curr_sdesc == expected_short_desc:
+            if curr_sdesc == BOT_ABOUT:
                 report["about_ready"] = True
             curr_desc = ""
             try:
@@ -792,7 +775,7 @@ class InlineManager:
                     curr_desc = str(res_desc.get("description") or "")
             except Exception:
                 pass
-            if curr_desc == expected_desc:
+            if curr_desc == BOT_DESCRIPTION:
                 report["desc_ready"] = True
             curr_cmds = None
             try:
@@ -804,12 +787,10 @@ class InlineManager:
             updates: list[tuple[str, dict[str, Any]]] = [("deleteWebhook", {"drop_pending_updates": True})]
             if curr_name != expected_name:
                 updates.append(("setMyName", {"name": expected_name}))
-            if curr_sdesc != expected_short_desc:
-                updates.append(("setMyShortDescription", {"short_description": expected_short_desc}))
-                report["about_ready"] = True
-            if curr_desc != expected_desc:
-                updates.append(("setMyDescription", {"description": expected_desc}))
-                report["desc_ready"] = True
+            if curr_sdesc != BOT_ABOUT:
+                updates.append(("setMyShortDescription", {"short_description": BOT_ABOUT}))
+            if curr_desc != BOT_DESCRIPTION:
+                updates.append(("setMyDescription", {"description": BOT_DESCRIPTION}))
             if curr_cmds != expected_cmds:
                 updates.append(("setMyCommands", cmd_payload))
                 updates.append(("setMyCommands", default_cmd_payload))
@@ -818,6 +799,10 @@ class InlineManager:
                     await getattr(app, "bot_req")(method, **payload)
                 except Exception:
                     continue
+                if method == "setMyShortDescription":
+                    report["about_ready"] = True
+                elif method == "setMyDescription":
+                    report["desc_ready"] = True
             await self._apply_bot_avatar(info)
             banner_ready = False
             state = getattr(self.runtime, "state", None)
@@ -860,7 +845,6 @@ class InlineManager:
         key = f"brand-avatar-bot-{info.bot_id}"
         if state is not None and state.get_setting(key) == digest:
             return
-        uploaded_file = None
         from relay.files import document, put
         try:
             with trusted_scope():
@@ -909,39 +893,23 @@ class InlineManager:
             if state is not None:
                 state.set_setting(key, digest)
             return
-        except Exception as exc:
-            bf_ok = False
+        except Exception:
             try:
-                with trusted_scope():
-                    if uploaded_file is None:
-                        up = await put(app, str(logo_path), file_name=str(logo_path.name))
-                        uploaded_file = document(up)["file"]
-                    async with BotFatherGuard(app), BotFatherConversation(app) as conv:
-                        try:
-                            await conv.say("/cancel")
-                            await conv.response()
-                        except Exception:
-                            pass
-                        await conv.say("/setuserpic")
-                        await conv.response()
-                        await conv.say("@" + info.username.lstrip("@"))
-                        await conv.response()
-                        peer = await app.mt.resolve_peer(BOTFATHER)
-                        await app.mt_messages_send_media(
-                            peer=peer,
-                            media={"_": "inputMediaUploadedPhoto", "file": uploaded_file},
-                            message="",
-                            random_id=secrets.randbits(63),
-                        )
-                        await conv.response()
-                        bf_ok = True
-                if bf_ok and state is not None:
+                await self._upload_profile_photo(info, "avatar", logo_path.read_bytes())
+                if state is not None:
                     state.set_setting(key, digest)
-                return
-            except Exception:
-                pass
-            if not bf_ok and self.runtime.observatory is not None:
-                self.runtime.observatory.emit("inline", "avatar_failed", error=type(exc).__name__, detail=str(exc)[:140])
+            except InlineError:
+                if self.runtime.observatory is not None:
+                    self.runtime.observatory.emit("inline", "avatar_failed")
+
+    async def _upload_profile_photo(self, info: InlineBotInfo, photo: str, image: bytes) -> None:
+        from base64 import b64encode
+
+        uploaded = await self._botfather(
+            "photo", username=info.username, photo=photo, image=b64encode(image).decode("ascii"),
+        )
+        if uploaded is not True:
+            raise InlineError("BotFather Mini App did not confirm upload")
 
     async def _resolve_bot_peer(self, info: InlineBotInfo) -> dict[str, Any] | None:
         app = getattr(self.runtime, "app", None)
@@ -1011,13 +979,7 @@ class InlineManager:
             log.debug("bot description photo check failed: %s", exc)
         return None
 
-    async def _apply_bot_banner(
-        self,
-        info: InlineBotInfo,
-        conv: BotFatherConversation | None = None,
-        *,
-        force: bool = False,
-    ) -> bool:
+    async def _apply_bot_banner(self, info: InlineBotInfo, *, force: bool = False) -> bool:
         state = getattr(self.runtime, "state", None)
         root = Path(__file__).resolve().parent.parent
         candidates: list[Path] = [root / "hotaru/assets/banner_640x360.png", root / "hotaru/assets/banner.png", root / "assets/banner.png"]
@@ -1042,91 +1004,20 @@ class InlineManager:
                         state.set_setting(key, digest)
                     return True
 
-        async def _do_upload(c: BotFatherConversation) -> bool:
-            clean_username = info.username.lstrip("@").strip()
-            target_bot_at = f"@{clean_username}"
-            target_bot_cb = f"bots/{info.bot_id}"
-            target_edit_cb = f"bots/{info.bot_id}/edit"
-            target_descpic_cb = f"bots/{info.bot_id}/edit/descpic"
-
-            curr_msg = await c.ask("/mybots", delete=False)
-
-            found_descpic = False
-            bot_menu = await c.click_button(curr_msg, target_descpic_cb)
-            if bot_menu is not None:
-                found_descpic = True
-                curr_msg = bot_menu
-            else:
-                edit_candidate = await c.click_button(curr_msg, target_edit_cb)
-                if edit_candidate is not None:
-                    curr_msg = edit_candidate
-                else:
-                    found_bot_menu = False
-                    for _ in range(5):
-                        picked = await c.click_button(curr_msg, target_bot_cb, target_bot_at, clean_username)
-                        if picked is not None:
-                            curr_msg = picked
-                            found_bot_menu = True
-                            break
-                        nxt = await c.click_button(curr_msg, "»", "Next »", "Next", ">")
-                        if nxt is None:
-                            break
-                        curr_msg = nxt
-                    if not found_bot_menu:
-                        return False
-
-            if not found_descpic:
-                descpic_candidate = await c.click_button(curr_msg, target_descpic_cb)
-                if descpic_candidate is not None:
-                    curr_msg = descpic_candidate
-                    found_descpic = True
-                else:
-                    edit_menu = await c.click_button(curr_msg, target_edit_cb, "Edit Bot", "edit")
-                    if edit_menu is not None:
-                        curr_msg = edit_menu
-
-            if not found_descpic:
-                descpic_prompt = await c.click_button(
-                    curr_msg,
-                    target_descpic_cb,
-                    "Edit Description Picture",
-                    "Description Picture",
-                    "descpic",
-                )
-                if descpic_prompt is not None:
-                    curr_msg = descpic_prompt
-                    found_descpic = True
-
-            if not found_descpic:
-                log.debug("could not reach descpic button for bot %s", info.bot_id)
-                return False
-
-            photo_bytes = _scale_banner_640x360(banner_path.read_bytes())
-            photo_reply = await c.send_photo(photo_bytes, file_name="banner.png")
-            reply_text = str(photo_reply.get("message") or "").lower()
-            if "success" in reply_text or "updated" in reply_text or "done" in reply_text or not (
-                "error" in reply_text or "wrong" in reply_text or "invalid" in reply_text
-            ):
+        try:
+            await self._upload_profile_photo(info, "banner", _scale_banner_640x360(banner_path.read_bytes()))
+        except InlineError:
+            log.debug("BotFather Mini App could not set the bot banner")
+            return False
+        for _ in range(3):
+            if await self._has_bot_description_photo(info) is True:
                 if state is not None:
                     state.set_setting(key, digest)
                 if self.runtime.observatory is not None:
                     self.runtime.observatory.emit("inline", "banner_updated", username=info.username, bot_id=info.bot_id)
                 return True
-            return False
-
-        if conv is not None:
-            try:
-                return await _do_upload(conv)
-            except Exception as exc:
-                log.warning("failed to set bot banner: %s", exc)
-                return False
-
-        try:
-            async with BotFatherGuard(self.runtime.app), BotFatherConversation(self.runtime.app) as new_conv:
-                return await _do_upload(new_conv)
-        except Exception as exc:
-            log.warning("failed to set bot banner: %s", exc)
-            return False
+            await asyncio.sleep(0.5)
+        return False
 
     async def _start_bot_chat(self, username: str, *, force: bool = False) -> bool:
         app = self.runtime.app
@@ -1206,6 +1097,11 @@ class InlineManager:
         self._create_attempts.append(now)
 
     async def getbot(self, token: str) -> InlineBotInfo:
+        info = await self._inspect_bot(token)
+        self._save_credentials(info)
+        return info
+
+    async def _inspect_bot(self, token: str) -> InlineBotInfo:
         from goygram import GoyGram
 
         proxy = self.runtime.config.tg_proxy
@@ -1221,11 +1117,6 @@ class InlineManager:
             if not isinstance(botid, int) or botid <= 0 or not isinstance(username, str) or not username or me_dict.get("is_bot") is not True:
                 raise InlineError("inline bot identity is incomplete")
             username = username.lstrip("@")
-            state = self.runtime.state
-            if state is not None:
-                state.set_setting("inline-bot-token", token)
-                state.set_setting("inline-bot-username", username)
-                state.set_setting("inline-bot-id", botid)
             return InlineBotInfo(token, username, botid)
         except InlineError:
             raise
@@ -1241,235 +1132,53 @@ class InlineManager:
         state.set_setting("inline-bot-token", None)
         self.info = None
 
+    def _wanted_username(self) -> str:
+        state = self.runtime.state
+        if state is None:
+            return ""
+        value = state.get_setting("inline-bot-username") or state.get_setting("inline-bot-username-wanted")
+        if not isinstance(value, str) or not value.strip():
+            return ""
+        username = value.strip().lstrip("@")
+        if not username.lower().endswith("bot"):
+            username += "_bot"
+        if not USERNAME_RE.fullmatch(username):
+            raise InlineError("invalid configured inline bot username")
+        return username
+
+    async def _botfather_info(self, result: Any, requested: str) -> InlineBotInfo:
+        credentials = cast(dict[str, Any], result) if isinstance(result, dict) else {}
+        username = credentials.get("username")
+        token = credentials.get("token")
+        if not isinstance(username, str) or not USERNAME_RE.fullmatch(username) or not isinstance(token, str):
+            raise InlineError("BotFather Mini App response is invalid")
+        if requested and requested.casefold() != username.casefold():
+            raise InlineError("BotFather Mini App returned a different username")
+        info = await self._inspect_bot(token)
+        if info.username.casefold() != username.casefold():
+            raise InlineError("BotFather token does not match the selected bot")
+        return info
+
     async def _find_existing_bot(self) -> InlineBotInfo | None:
         state = self.runtime.state
-        wanted = None
-        if state is not None:
-            wanted = state.get_setting("inline-bot-username") or state.get_setting("inline-bot-username-wanted")
-        if isinstance(wanted, str) and wanted.strip():
-            wanted = wanted.strip().lstrip("@")
-            if not wanted.lower().endswith("bot"):
-                wanted += "_bot"
-        else:
-            wanted = None
-        candidates: list[tuple[str, str]] = []
-        try:
-            async with BotFatherGuard(self.runtime.app), BotFatherConversation(self.runtime.app) as conv:
-                response = await conv.ask("/mybots")
-                markup = response.get("reply_markup")
-                rows = cast('dict[str, Any]', markup).get("rows") if isinstance(markup, dict) else None
-                if not isinstance(rows, list) or not rows:
-                    return None
-                for row in cast('list[Any]', rows):
-                    if not isinstance(row, dict):
-                        continue
-                    buttons = cast('dict[str, Any]', row).get("buttons")
-                    for button in cast('list[Any]', buttons) if isinstance(buttons, list) else []:
-                        if not isinstance(button, dict):
-                            continue
-                        text = cast('dict[str, Any]', button).get("text", "")
-                        if not isinstance(text, str):
-                            continue
-                        candidate = text.lstrip("@")
-                        if not USERNAME_RE.match(candidate):
-                            continue
-                        if wanted and candidate.casefold() == str(wanted).casefold():
-                            candidates.append((text, candidate))
-                        elif not wanted and candidate.casefold().startswith("hotaru_"):
-                            candidates.append((text, candidate))
-                for button_text, candidate in candidates:
-                    token = await self._fetch_token(conv, button_text)
-                    if token is None:
-                        continue
-                    bot_id = int(token.split(":", 1)[0])
-                    return InlineBotInfo(token, candidate, bot_id)
-                if candidates:
-                    raise InlineError("existing bot found but its token could not be read")
-        except InlineError as exc:
-            raise InlineError(f"bot discovery failed: {exc}") from exc
-        except Exception as exc:
-            raise InlineError(f"bot discovery failed: {type(exc).__name__}") from exc
-        return None
-
-    async def _direct_bot_peer(self, username: str) -> Any:
-        app = self.runtime.app
-        if app is None or not re.fullmatch(r"@?[A-Za-z0-9_]{4,32}", username or ""):
-            return None
-        with trusted_scope():
-            return await app.mt.resolve_peer("@" + username.lstrip("@"))
-
-    async def _direct_token(self, username: str) -> str | None:
-        try:
-            peer = await self._direct_bot_peer(username)
-            if peer is None:
-                return None
-            with trusted_scope():
-                result = await self.runtime.app.mt_bots_export_bot_token(bot=peer, revoke=False)
-            raw = result.get("token") if isinstance(result, dict) else getattr(result, "token", None)
-            token = _token_in({"message": str(raw or "")})
-            return token or None
-        except Exception as exc:
-            log.debug("direct token export failed: %s: %s", type(exc).__name__, exc)
-            return None
-
-    async def _direct_info(self, username: str, *, about: str | None = None, description: str | None = None) -> bool:
-        try:
-            peer = await self._direct_bot_peer(username)
-            if peer is None:
-                return False
-            fields: dict[str, Any] = {}
-            if about is not None:
-                fields["about"] = about
-            if description is not None:
-                fields["description"] = description
-            with trusted_scope():
-                await self.runtime.app.mt_bots_set_bot_info(bot=peer, lang_code="", **fields)
-            return True
-        except Exception as exc:
-            if "MESSAGE_NOT_MODIFIED" in str(exc) or "BOT_NOT_MODIFIED" in str(exc):
-                return True
-            log.debug("direct bot info failed: %s: %s", type(exc).__name__, exc)
-            return False
-
-    async def _fetch_token(self, conv: BotFatherConversation, username_button: str) -> str | None:
-        direct = await self._direct_token(username_button)
-        if direct:
-            return direct
-        try:
-            await conv.ask("/token")
-            answer = await conv.ask(username_button)
-            return _token_in(answer)
-        except Exception:
-            return None
+        pending = state.get_setting("inline-bot-creation-pending") if state is not None else None
+        wanted = pending if isinstance(pending, str) and USERNAME_RE.fullmatch(pending) else self._wanted_username()
+        result = await self._botfather("recover", username=wanted)
+        return None if result is None else await self._botfather_info(result, wanted)
 
     async def _create_bot(self) -> InlineBotInfo:
-        async with BotFatherGuard(self.runtime.app), BotFatherConversation(self.runtime.app) as conv:
-            response = await conv.ask("/newbot")
-            text = response.get("message", "")
-            lowered = text.lower()
-            if "cannot create new bots" in lowered or "contact @spambot" in lowered or "cannot create" in lowered:
-                from hotaru.accounts import handle_account_critical_failure
-                handle_account_critical_failure(self.runtime.config.session_dir, self.runtime.config.owner_id, "BotFather spamban: account cannot create new bots, contact @SpamBot", self.runtime)
-                raise InlineError("BotFather spamban: account cannot create new bots, contact @SpamBot")
-            if "too many" in lowered or "up to 20" in lowered or "limit" in lowered:
-                from hotaru.accounts import handle_account_critical_failure
-                handle_account_critical_failure(self.runtime.config.session_dir, self.runtime.config.owner_id, "BotFather limit reached: max 20 bots per account", self.runtime)
-                raise InlineError("BotFather limit reached: max 20 bots per account")
-            if "a new bot" not in lowered:
-                raise InlineError("BotFather refused: " + text.splitlines()[0][:120] if text else "BotFather refused")
-            await conv.ask(self.bot_name[:64])
-            username, token = await self._pick_username(conv)
-            bot_id = int(token.split(":", 1)[0])
-            info = InlineBotInfo(token, username, bot_id)
-            await self._configure(conv, username, bot_id=bot_id)
-            return info
-
-    async def _pick_username(self, conv: BotFatherConversation) -> tuple[str, str]:
-        wanted: list[str] = []
-        raw = self.runtime.state.get_setting("inline-bot-username-wanted") if self.runtime.state is not None else None
-        if isinstance(raw, str) and raw.strip():
-            name = raw.strip().lstrip("@")
-            if not name.lower().endswith("bot"):
-                name += "_bot"
-            wanted.append(name)
-
-        shuffled_roots = list(_ROOTS)
-        shuffled_stems = list(_STEMS)
-        secrets.SystemRandom().shuffle(shuffled_roots)
-        secrets.SystemRandom().shuffle(shuffled_stems)
-
-        for r, s in zip(shuffled_roots, shuffled_stems):
-            wanted.append(f"{r}{s}bot")
-            wanted.append(f"{r}_{s}_bot")
-            wanted.append(f"{r}{secrets.randbelow(90) + 10}bot")
-            wanted.append(f"{r}_{s}_{secrets.token_hex(2)}_bot")
-
-        for _ in range(8):
-            suffix = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(6))
-            wanted.append(f"hotaru_{suffix}_bot")
-        seen: set[str] = set()
-        for username in wanted:
-            if username in seen:
-                continue
-            seen.add(username)
-            response = await conv.ask(username)
-            token = _token_in(response)
-            if token is not None:
-                return username, token
-            lowered = str(response.get("message", "")).lower()
-            if "done" in lowered or "congratulations" in lowered:
-                token = await self._fetch_token(conv, "@" + username)
-                if token is not None:
-                    return username, token
-                raise InlineError(f"bot @{username} was created but its token could not be read")
-            if "sorry" in lowered or "taken" in lowered or "invalid" in lowered or "occupied" in lowered:
-                continue
-            raise InlineError("unexpected BotFather reply while choosing a username: " + lowered.splitlines()[0][:120] if lowered else "empty BotFather reply")
-        raise InlineError("could not allocate a bot username")
-
-    async def _configure(self, conv: BotFatherConversation, username: str, *, bot_id: int | None = None, skip_inline: bool = False, skip_about: bool = False, skip_desc: bool = False, skip_banner: bool = False) -> None:
-        at = f"@{username}"
-        if not skip_inline:
-            try:
-                r_inl = await conv.ask("/setinline")
-                clicked = await conv.click_button(r_inl, at, username)
-                if not clicked:
-                    await conv.ask(at)
-                await conv.ask(self.inline_placeholder)
-            except Exception:
-                pass
-
-            try:
-                r_fb = await conv.ask("/setinlinefeedback")
-                clicked = await conv.click_button(r_fb, at, username)
-                if not clicked:
-                    r_fb = await conv.ask(at)
-                c_en = await conv.click_button(r_fb, "100%", "Enabled (100%)", "Enabled")
-                if c_en is None:
-                    c_en = await conv.ask("Enabled")
-                    if "invalid" in str(c_en.get("message", "")).lower():
-                        c_en = await conv.ask("100%")
-                low = str(c_en.get("message", "")).lower()
-                if "percentage" in low or "probability" in low:
-                    await conv.ask("100%")
-            except Exception:
-                pass
-
-        about_text = "Hotaru Userbot - security-first modular userbot"
-        desc_text = "Hotaru Userbot - security-first modular Telegram userbot with capability sandboxing."
-        if not skip_about and not skip_desc and await self._direct_info(username, about=about_text, description=desc_text):
-            skip_about = skip_desc = True
-        elif not skip_about and await self._direct_info(username, about=about_text):
-            skip_about = True
-        elif not skip_desc and await self._direct_info(username, description=desc_text):
-            skip_desc = True
-
-        if not skip_about:
-            try:
-                r_about = await conv.ask("/setabouttext")
-                clicked = await conv.click_button(r_about, at, username)
-                if not clicked:
-                    await conv.ask(at)
-                await conv.ask("Hotaru Userbot - security-first modular userbot")
-            except Exception:
-                pass
-
-        if not skip_desc:
-            try:
-                r_desc = await conv.ask("/setdescription")
-                clicked = await conv.click_button(r_desc, at, username)
-                if not clicked:
-                    await conv.ask(at)
-                await conv.ask("Hotaru Userbot - security-first modular Telegram userbot with capability sandboxing.")
-            except Exception:
-                pass
-
-        if bot_id is not None and not skip_banner:
-            try:
-                info = InlineBotInfo(token="", username=username, bot_id=bot_id)
-                await self._apply_bot_banner(info, conv=conv)
-            except Exception as exc:
-                log.debug("banner configure skipped: %s", exc)
+        state = self.runtime.state
+        wanted = self._wanted_username()
+        pending = state.get_setting("inline-bot-creation-pending") if state is not None else None
+        username = pending if isinstance(pending, str) and USERNAME_RE.fullmatch(pending) else wanted
+        if not username:
+            username = f"hotaru_{secrets.token_hex(5)}bot"
+        if state is not None:
+            state.set_setting("inline-bot-creation-pending", username)
+        result = await self._botfather("create", username=username, name=self.bot_name[:64])
+        if isinstance(result, dict) and cast(dict[str, Any], result).get("unavailable") is True:
+            raise InlineError("inline bot username is unavailable")
+        return await self._botfather_info(result, username)
 
     async def start(self) -> None:
         async with self._start_lock:
