@@ -32,7 +32,7 @@ with trusted_scope():
     from goygram.errors import FloodWaitError, RPCError, rpc_error
     from goygram.sugar import extract_sent_message
     from hotaru.accounts import AccountError, AccountLock, AccountManager, AccountProfile, account_config, user_vault_path
-    from hotaru.login import save_vault
+    from hotaru.login import extract_phone_code_hash, save_vault
     from relay.files import document, put
 
 
@@ -780,7 +780,7 @@ class AccountLogin:
             extract = cast(Callable[[Any], dict[str, Any] | None], getattr(security, '_extract_user'))
             if extract(sent):
                 return sent
-            code_hash = getattr(security, '_extract_phone_code_hash')(sent)
+            code_hash = extract_phone_code_hash(sent)
             if not code_hash:
                 raise AccountError('phone_unavailable')
             text = self.t('login.code_prompt')

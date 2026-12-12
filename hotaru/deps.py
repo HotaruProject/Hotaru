@@ -350,7 +350,7 @@ def ensure_kernel() -> dict[str, Any]:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(ensure(["goygram>=0.7.78"]))
+        return asyncio.run(ensure(["goygram==1.0.0"]))
     raise DependencyError("call ensure() from async context, ensure_kernel() is blocking")
 
 

@@ -1210,11 +1210,19 @@ def _collect_settings(state: Any) -> None:
     outro("Starting Hotaru.")
 
 
+def _first_non_none(payload: dict[str, Any], *keys: str) -> Any:
+    return next((payload[key] for key in keys if payload.get(key) is not None), None)
+
+
+def extract_phone_code_hash(payload: dict[str, Any]) -> str | None:
+    value = _first_non_none(payload, "phone_code_hash", "code_hash")
+    return value if isinstance(value, str) else None
+
+
 def save_vault(app: Any, vault: Path, session_name: str, api_id: int, api_hash: str, user: dict[str, Any], extra: dict[str, Any] | None = None) -> None:
     security = importlib.import_module("goygram.security")
     _current_dc_id = cast(Callable[[Any], int | None], getattr(security, "_current_dc_id"))
     _extract_auth_blob = cast(Callable[[dict[str, Any]], bytes | None], getattr(security, "_extract_auth_blob"))
-    _field = cast(Callable[..., Any], getattr(security, "_field"))
     _write_vault = cast(Callable[[Path, dict[str, Any], str], None], getattr(security, "_write_vault"))
     auth_blob = _extract_auth_blob(extra or {}) or getattr(app.mt, "auth_key", None)
     if auth_blob is None:
@@ -1224,7 +1232,7 @@ def save_vault(app: Any, vault: Path, session_name: str, api_id: int, api_hash: 
         "user": user,
         "auth_key": auth_blob.hex() if isinstance(auth_blob, (bytes, bytearray)) else str(auth_blob),
         "server_salt": app.mt.server_salt.hex() if getattr(app.mt, "server_salt", None) else "",
-        "dc": _field(extra or {}, "dc_id", "dc") or _current_dc_id(app),
+        "dc": _first_non_none(extra or {}, "dc_id", "dc") or _current_dc_id(app),
         "api_id": api_id,
         "api_hash": api_hash,
     }
@@ -1241,7 +1249,6 @@ async def _phone_login(app: Any, api_id: int, api_hash: str) -> dict[str, Any]:
     from goygram import ext as rx
     security = importlib.import_module("goygram.security")
     _extract_error = cast(Callable[[dict[str, Any]], str | None], getattr(security, "_extract_error"))
-    _extract_phone_code_hash = cast(Callable[[dict[str, Any]], str | None], getattr(security, "_extract_phone_code_hash"))
     _extract_user = cast(Callable[[Any], dict[str, Any] | None], getattr(security, "_extract_user"))
     _mt_req_with_migrate = cast(Callable[..., Awaitable[dict[str, Any]]], getattr(security, "_mt_req_with_migrate"))
     while True:
@@ -1254,7 +1261,7 @@ async def _phone_login(app: Any, api_id: int, api_hash: str) -> dict[str, Any]:
             if "API_ID" in err or "API_HASH" in err:
                 raise ValueError(err)
             continue
-        code_hash = _extract_phone_code_hash(sent)
+        code_hash = extract_phone_code_hash(sent)
         if not code_hash:
             log_error("no code hash")
             continue
@@ -1461,7 +1468,6 @@ async def _phone_login_via_bot(app: Any, api_id: int, api_hash: str, bot: Any) -
     from goygram import ext as rx
     security = importlib.import_module("goygram.security")
     _extract_error = cast(Callable[[dict[str, Any]], str | None], getattr(security, "_extract_error"))
-    _extract_phone_code_hash = cast(Callable[[dict[str, Any]], str | None], getattr(security, "_extract_phone_code_hash"))
     _extract_user = cast(Callable[[Any], dict[str, Any] | None], getattr(security, "_extract_user"))
     _mt_req_with_migrate = cast(Callable[..., Awaitable[dict[str, Any]]], getattr(security, "_mt_req_with_migrate"))
 
@@ -1483,7 +1489,7 @@ async def _phone_login_via_bot(app: Any, api_id: int, api_hash: str, bot: Any) -
         if send_err and "SESSION_PASSWORD_NEEDED" not in send_err:
             log_error(send_err)
             return None
-        code_hash = _extract_phone_code_hash(sent) if sent else None
+        code_hash = extract_phone_code_hash(sent) if sent else None
         if not code_hash:
             log_error("no code hash")
             return None

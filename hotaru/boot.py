@@ -53,7 +53,7 @@ def requirements() -> list[str]:
             return specs
     except Exception:
         pass
-    return ["goygram>=0.8.3", "rich>=13.7"]
+    return ["goygram==1.0.0", "rich>=13.7"]
 
 
 def _create_venv() -> None:
