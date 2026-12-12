@@ -141,7 +141,7 @@ This project is licensed under the GNU Affero General Public License v3.0 (AGPL-
 
 [python-badge]: https://img.shields.io/badge/Python-3.13+-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [python-url]: https://www.python.org/
-[goygram-badge]: https://img.shields.io/badge/GoyGram-0.8.39-F58220.svg?style=for-the-badge&logo=telegram&logoColor=white
+[goygram-badge]: https://img.shields.io/badge/GoyGram-0.8.40-F58220.svg?style=for-the-badge&logo=telegram&logoColor=white
 [goygram-url]: https://pypi.org/project/goygram/
 [license-badge]: https://img.shields.io/badge/License-AGPL_3.0-blue.svg?style=for-the-badge
 [license-url]: LICENSE
