@@ -50,19 +50,6 @@ def degrade(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-_quote = re.compile(r"<blockquote(\s+expandable)?\s*>", re.IGNORECASE)
-
-
-def _collapse(html: str, entities: list[dict[str, Any]]) -> None:
-    flags = [bool(match.group(1)) for match in _quote.finditer(html)]
-    if not any(flags):
-        return
-    quotes = sorted((entity for entity in entities if entity.get("_") == "messageEntityBlockquote"), key=lambda entity: cast(int, entity["offset"]))
-    for entity, collapsed in zip(quotes, flags):
-        if collapsed:
-            entity["collapsed"] = True
-
-
 def outgoing(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for entity in entities:
         if entity.get("_") == "inputMessageEntityMentionName" and isinstance(entity.get("user_id"), int):
@@ -71,10 +58,8 @@ def outgoing(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def to_entities(text: str) -> tuple[str, list[dict[str, Any]]]:
-    html = str(text)
-    plain, entities = html_to_entities(_quote.sub("<blockquote>", html))
+    plain, entities = html_to_entities(str(text))
     outgoing(entities)
-    _collapse(html, entities)
     if not (_premium or not entities):
         entities = degrade(entities)
     tail = plain.rstrip()
