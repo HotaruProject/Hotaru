@@ -55,7 +55,7 @@ jobs:
                       "include": targets,
                       "exclude": [str(root / ".venv"), str(root / "observatory"), str(root / "sanctuary")],
                       "typeCheckingMode": "strict",
-                      "pythonVersion": "3.8",
+                      "pythonVersion": "3.13",
                       "pythonPlatform": "Linux",
                       "venvPath": str(root),
                       "venv": ".venv",

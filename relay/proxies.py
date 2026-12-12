@@ -6,7 +6,7 @@ import inspect
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Awaitable, Callable, cast
+from typing import Any, Awaitable, Callable, Sequence, cast
 
 from .caps import MT_BLOCKED, MT_BLOCKED_PREFIXES, normalize_method
 from .rpc import rpcname
@@ -650,10 +650,10 @@ class ForumHelper:
         if state is not None:
             stored_ids = state.get_setting("kernel-forum-topic-ids")
             if isinstance(stored_ids, list):
-                self._kernel_topic_ids.update(int(x) for x in stored_ids if isinstance(x, (int, str)) and str(x).isdigit())
+                self._kernel_topic_ids.update(int(x) for x in cast("list[object]", stored_ids) if isinstance(x, (int, str)) and str(x).isdigit())
             stored_titles = state.get_setting("kernel-forum-topic-titles")
             if isinstance(stored_titles, list):
-                self._kernel_topic_titles.update(str(x) for x in stored_titles if x)
+                self._kernel_topic_titles.update(str(x) for x in cast("list[object]", stored_titles) if x)
 
     def record_kernel_topic(self, topic_id: int | None = None, title: str | None = None) -> None:
         changed = False
@@ -1505,7 +1505,7 @@ class ForumHelper:
 
     async def delete_messages(self, message_ids: list[int], *, revoke: bool = True, module_id: str | None = None) -> Any:
         is_kernel = bool(module_id and hasattr(self._runtime, "_is_kernel_module") and self._runtime._is_kernel_module(module_id))
-        ids = [int(mid) for mid in message_ids if isinstance(mid, (int, str)) and str(mid).isdigit()]
+        ids = [int(mid) for mid in cast("Sequence[object]", message_ids) if isinstance(mid, (int, str)) and str(mid).isdigit()]
         if not ids:
             return None
         if not is_kernel:
@@ -1719,8 +1719,10 @@ class UiHelper:
         self._actions[action_id] = handler
         return action_id
 
-    def button(self, text: str, action: str | Callable[[Any, Any], Any], payload: Any = None, *, style: str | None = None) -> dict[str, str]:
+    def button(self, text: str, action: str | Callable[[Any, Any], Any] | None, payload: Any = None, *, style: str | None = None) -> dict[str, str]:
         from hotaru.callbacks import CallbackBinding
+        if action is None:
+            raise RuntimeError("unknown module callback; register it with ui.on(handler)")
         if callable(action):
             action_id = self.on(action)
         else:

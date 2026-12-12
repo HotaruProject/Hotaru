@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import importlib.metadata
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -330,7 +331,7 @@ async def ensure(requirements: list[str], *, on_log: Any=None, timeout: float = 
     specs = list(dict.fromkeys(missing + upgrades))
     command = build_command(manager, specs, upgrade=bool(upgrades))
     if on_log is not None:
-        if asyncio.iscoroutinefunction(on_log):
+        if inspect.iscoroutinefunction(on_log):
             await on_log(f"deps: installing {', '.join(specs)} via {manager[0]}")
         else:
             on_log(f"deps: installing {', '.join(specs)} via {manager[0]}")
@@ -340,7 +341,7 @@ async def ensure(requirements: list[str], *, on_log: Any=None, timeout: float = 
         tail = "\n".join(output.strip().splitlines()[-6:])
         raise DependencyError(f"dependency install failed:\n{tail}")
     if on_log is not None:
-        if asyncio.iscoroutinefunction(on_log):
+        if inspect.iscoroutinefunction(on_log):
             await on_log(f"deps: {', '.join(specs)} ready")
     return {"checked": len(requirements), "installed": missing, "upgraded": upgrades, "manager": manager[0], "resolved": resolved}
 

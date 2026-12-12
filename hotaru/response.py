@@ -514,7 +514,7 @@ class Prefix(str):
         return str(self)
 
 
-class _ForumBoundHelper:
+class ForumBoundHelper:
     def __init__(self, helper: Any, module_id: str) -> None:
         self._helper = helper
         self._module_id = module_id
@@ -645,7 +645,7 @@ class ModuleContext(ContextOperations):
         if helper is None:
             helper = ForumHelper(self.runtime)
             self.runtime._forum_helper = helper
-        return _ForumBoundHelper(helper, self.module_id)
+        return ForumBoundHelper(helper, self.module_id)
 
     @property
     def inline(self) -> Any:

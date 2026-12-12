@@ -12,7 +12,7 @@ import socket
 import ssl
 import urllib.parse
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, cast
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 from uuid import uuid4
 
 import aiohttp
@@ -39,13 +39,15 @@ class PublicResolver(AbstractResolver):
 
 class RoutedConnector(aiohttp.TCPConnector):
     def __init__(self, policy: NetPolicy, hops: tuple[ProxySpec, ...]) -> None:
-        super().__init__(resolver=PublicResolver(policy), use_dns_cache=False)
+        init = cast("Callable[..., None]", getattr(super(), "__init__"))
+        init(resolver=PublicResolver(policy), use_dns_cache=False)
         self.policy = policy
         self.hops = hops
 
     async def _wrap_create_connection(self, *args: Any, addr_infos: Any, req: Any, timeout: Any, client_error: type[Exception] = aiohttp.ClientConnectorError, **kwargs: Any) -> Any:
         if not self.hops:
-            return await super()._wrap_create_connection(*args, addr_infos=addr_infos, req=req, timeout=timeout, client_error=client_error, **kwargs)
+            connect = cast("Callable[..., Awaitable[tuple[asyncio.Transport, Any]]]", getattr(super(), "_wrap_create_connection"))
+            return await connect(*args, addr_infos=addr_infos, req=req, timeout=timeout, client_error=client_error, **kwargs)
         host = str(req.url.raw_host or "")
         port = int(req.url.port or (443 if req.url.scheme in {"https", "wss"} else 80))
         connect_timeout = getattr(timeout, "sock_connect", None) or 30.0

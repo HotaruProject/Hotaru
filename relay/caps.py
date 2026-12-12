@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, cast
 
 from .denylist import is_blocked_host, is_blocked_peer, is_readonly_peer, payload_hits_blocked, payload_hits_readonly
 from .firewall import trusted_scope
@@ -850,12 +850,12 @@ class CapabilityHost:
                     extracted_topics.add(rep)
                 elif isinstance(rep, dict):
                     for rkey in ("reply_to_top_id", "top_msg_id", "reply_to_msg_id"):
-                        rval = rep.get(rkey)
+                        rval = cast("dict[str, object]", rep).get(rkey)
                         if isinstance(rval, int) and rval:
                             extracted_topics.add(rval)
                 topics_arg = kwargs.get("topics")
                 if isinstance(topics_arg, list):
-                    for tid in topics_arg:
+                    for tid in cast("list[object]", topics_arg):
                         if isinstance(tid, int) and tid:
                             extracted_topics.add(tid)
                 if canonical in ("messages.editforumtopic", "messages.updatepinnedforumtopic", "messages.deletetopichistory"):
@@ -869,7 +869,7 @@ class CapabilityHost:
                     if isinstance(mid_val, int):
                         msg_ids.append(mid_val)
                     elif isinstance(mid_val, (list, tuple, set)):
-                        msg_ids.extend([i for i in mid_val if isinstance(i, int)])
+                        msg_ids.extend([i for i in cast("Iterable[object]", mid_val) if isinstance(i, int)])
                     if msg_ids:
                         helper = self._get_forum_helper()
                         for mid in msg_ids:
@@ -924,7 +924,7 @@ class CapabilityHost:
             if isinstance(stored, int) and stored != 0:
                 raw_list.append(stored)
             if isinstance(dead, list):
-                for item in dead:
+                for item in cast("list[object]", dead):
                     if isinstance(item, int) and item != 0:
                         raw_list.append(item)
             for cid in raw_list:
@@ -955,6 +955,7 @@ class CapabilityHost:
             except ValueError:
                 return False
         if isinstance(value, dict):
+            value = cast("dict[str, object]", value)
             for k in ("channel_id", "chat_id"):
                 v = value.get(k)
                 if isinstance(v, int) and v in forum_ids:
@@ -968,7 +969,7 @@ class CapabilityHost:
                 if k in value and self._is_forum_target(value[k], forum_ids):
                     return True
         if isinstance(value, (list, tuple, set)):
-            return any(self._is_forum_target(item, forum_ids) for item in value)
+            return any(self._is_forum_target(item, forum_ids) for item in cast("Iterable[object]", value))
         return False
 
     def _get_kernel_topic_ids(self) -> set[int]:
@@ -977,7 +978,7 @@ class CapabilityHost:
         if state is not None:
             stored = state.get_setting("kernel-forum-topic-ids", [])
             if isinstance(stored, (list, tuple, set)):
-                ids.update(int(i) for i in stored if isinstance(i, (int, str)) and str(i).isdigit())
+                ids.update(int(i) for i in cast("Iterable[object]", stored) if isinstance(i, (int, str)) and str(i).isdigit())
         helper = getattr(self.runtime, "_forum_helper", None)
         if helper is not None and hasattr(helper, "_kernel_topic_ids"):
             ids.update(helper._kernel_topic_ids)
@@ -990,7 +991,8 @@ class CapabilityHost:
             if instance is not None:
                 mod_state = getattr(instance, "_state", None)
                 if isinstance(mod_state, dict):
-                    tid = mod_state.get("topic_id") or mod_state.get("topic")
+                    settings = cast("dict[str, object]", mod_state)
+                    tid = settings.get("topic_id") or settings.get("topic")
                     if isinstance(tid, int):
                         ids.add(tid)
                 for attr in ("topic_id", "TOPIC_ID", "topic", "TOPIC"):
@@ -1011,7 +1013,7 @@ class CapabilityHost:
         if state is not None:
             stored = state.get_setting("kernel-forum-topic-titles", [])
             if isinstance(stored, (list, tuple, set)):
-                titles.update(str(s) for s in stored if s)
+                titles.update(str(s) for s in cast("Iterable[object]", stored) if s)
         helper = getattr(self.runtime, "_forum_helper", None)
         if helper is not None and hasattr(helper, "_kernel_topic_titles"):
             titles.update(helper._kernel_topic_titles)
@@ -1030,10 +1032,10 @@ class CapabilityHost:
         if callable(translator):
             try:
                 t_obj = translator()
-                translations = getattr(t_obj, "translations", {})
+                translations = cast("dict[str, object]", getattr(t_obj, "translations", {}))
                 for lang_dict in translations.values():
                     if isinstance(lang_dict, dict):
-                        for k, v in lang_dict.items():
+                        for k, v in cast("dict[str, object]", lang_dict).items():
                             if k.startswith("kernel.") and k.endswith(".topic") and isinstance(v, str) and v.strip():
                                 titles.add(v.strip())
             except Exception:
@@ -1141,7 +1143,7 @@ class CapabilityHost:
             revoke = bool(payload.get("revoke", True))
             return await helper.delete(message_id, revoke=revoke, module_id=module_id)
         if op == "delete_messages":
-            raw_ids = payload.get("message_ids") or []
+            raw_ids = cast("Iterable[object]", payload.get("message_ids") or ())
             message_ids = [int(i) for i in raw_ids if isinstance(i, (int, str)) and str(i).isdigit()]
             revoke = bool(payload.get("revoke", True))
             return await helper.delete_messages(message_ids, revoke=revoke, module_id=module_id)

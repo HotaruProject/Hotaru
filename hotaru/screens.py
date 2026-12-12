@@ -19,7 +19,7 @@ import http.client
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, cast
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Optional, cast
 
 from goygram.errors import FloodWaitError, MessageIdInvalidError, MessageNotModifiedError
 from goygram.sugar import extract_sent_message
@@ -930,7 +930,8 @@ class ScreenEngine:
                 if media_id:
                     state_obj.set_setting("banner:" + media_id, None)
                 else:
-                    for k in list(getattr(state_obj, "keys", lambda: [])()):
+                    keys = getattr(state_obj, "keys", None)
+                    for k in list(cast("Callable[[], Iterable[str]]", keys)()) if callable(keys) else ():
                         if str(k).startswith("banner:"):
                             state_obj.set_setting(k, None)
             except Exception:
@@ -976,9 +977,7 @@ class ScreenEngine:
                         if isinstance(state_val, dict):
                             entry_stored: dict[str, Any] = dict(cast('dict[str, Any]', state_val))
                             ts = entry_stored.get("_ts")
-                            if not isinstance(ts, (int, float)) or time.time() - ts > 43200:
-                                entry_stored = None
-                            else:
+                            if isinstance(ts, (int, float)) and time.time() - ts <= 43200:
                                 for sub in ("photo", "document"):
                                     sub_dict = entry_stored.get(sub)
                                     if isinstance(sub_dict, dict):
@@ -1111,7 +1110,7 @@ class ScreenEngine:
             raise
         form.message_id = sent.get("id") if isinstance(sent, dict) and isinstance(sent.get("id"), int) else None
         self._commit(form, text, actions, gen, screen)
-        ready_id = (runtime._form_inline_ids or {}).get(nonce) if hasattr(runtime, "_form_inline_ids") else None
+        ready_id = runtime.peek_inline_id(nonce)
         if isinstance(ready_id, dict):
             form.inline_id = ready_id
             self._save(form)

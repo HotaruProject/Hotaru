@@ -1249,6 +1249,9 @@ class Runtime:
                     self.observatory.emit("response", "source_cleanup_failed", error=exc)
         return extract_sent_message(sent_result), nonce
 
+    def peek_inline_id(self, nonce: str) -> Any:
+        return (self._form_inline_ids or {}).get(nonce)
+
     async def chosen_inline_id(self, nonce: str, timeout: float = 5.0) -> Any:
         try:
             ready = (self._form_chosen or {}).get(nonce)

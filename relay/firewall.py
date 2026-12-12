@@ -27,8 +27,11 @@ def install_secure_random() -> Any:
             setattr(_rnd, name, fn)
     setattr(_sec, "Random", _sec.SystemRandom)
     setattr(_rnd, "Random", _sec.SystemRandom)
-    setattr(_sec, "seed", lambda *a, **kw: None)
-    setattr(_rnd, "seed", lambda *a, **kw: None)
+    def ignore_seed(*args: object, **kwargs: object) -> None:
+        return None
+
+    setattr(_sec, "seed", ignore_seed)
+    setattr(_rnd, "seed", ignore_seed)
     for sec_name in ("token_bytes", "token_hex", "token_urlsafe", "randbelow", "randbits", "compare_digest"):
         if hasattr(_sec, sec_name):
             setattr(_rnd, sec_name, getattr(_sec, sec_name))

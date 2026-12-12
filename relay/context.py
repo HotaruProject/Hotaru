@@ -871,8 +871,8 @@ class ContextOperations:
                 runtime._forum_helper = h
             mid = getattr(self, "module_id", None)
             if mid:
-                from hotaru.response import _ForumBoundHelper
-                return _ForumBoundHelper(h, mid)
+                from hotaru.response import ForumBoundHelper
+                return ForumBoundHelper(h, mid)
             return h
         raise NotImplementedError("forum is not available in this context")
 

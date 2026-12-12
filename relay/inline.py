@@ -93,17 +93,19 @@ def _merge(messages: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _btn_field(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, dict):
-        return obj.get(key, default)
+        return cast("dict[str, Any]", obj).get(key, default)
     return getattr(obj, key, default)
 
 
 def _coerce_cb_bytes(raw_data: Any) -> bytes | None:
-    if isinstance(raw_data, (bytes, bytearray, memoryview)):
+    if isinstance(raw_data, (bytes, bytearray)):
         return bytes(raw_data)
+    if isinstance(raw_data, memoryview):
+        return cast("memoryview[int]", raw_data).tobytes()
     if isinstance(raw_data, str):
         return raw_data.encode("utf-8")
-    if isinstance(raw_data, list) and raw_data and all(isinstance(x, int) and 0 <= x <= 255 for x in raw_data):
-        return bytes(raw_data)
+    if isinstance(raw_data, list) and raw_data and all(isinstance(x, int) and 0 <= x <= 255 for x in cast("list[object]", raw_data)):
+        return bytes(cast("list[int]", raw_data))
     return None
 
 
@@ -113,8 +115,8 @@ def _extract_flattened_buttons(msg: Any) -> list[tuple[int, str, bytes]]:
     markup = _btn_field(msg, "reply_markup") or _btn_field(msg, "buttons")
     if not markup:
         return []
-    rows = (
-        markup
+    rows: Any = (
+        cast("list[Any]", markup)
         if isinstance(markup, list)
         else (
             _btn_field(markup, "rows")
@@ -127,7 +129,7 @@ def _extract_flattened_buttons(msg: Any) -> list[tuple[int, str, bytes]]:
     out: list[tuple[int, str, bytes]] = []
     flat_idx = 0
     for row in rows:
-        btns = row if isinstance(row, list) else _btn_field(row, "buttons", [])
+        btns = cast("list[Any]", row) if isinstance(row, list) else _btn_field(row, "buttons", [])
         for btn in btns or []:
             raw_text = btn if isinstance(btn, str) else _btn_field(btn, "text", "")
             label = str(_btn_field(raw_text, "text", raw_text) or "")
@@ -152,7 +154,8 @@ def _scale_banner_640x360(src_bytes: bytes) -> bytes:
         import io
         im = Image.open(io.BytesIO(src_bytes))
         im = im.convert("RGB")
-        im = im.resize((640, 360))
+        resize = cast("Callable[[tuple[int, int]], Image.Image]", getattr(im, "resize"))
+        im = resize((640, 360))
         out = io.BytesIO()
         im.save(out, format="PNG")
         res = out.getvalue()
@@ -230,7 +233,7 @@ class BotFatherConversation:
                 msgs = body.get("messages")
                 for item in cast('list[Any]', msgs) if isinstance(msgs, list) else []:
                     if isinstance(item, dict):
-                        mid = item.get("id", 0)
+                        mid = cast("dict[str, object]", item).get("id", 0)
                         if isinstance(mid, int) and mid > init_id:
                             self._tracked_ids.add(mid)
         except Exception:
@@ -775,14 +778,14 @@ class InlineManager:
             try:
                 res_name = await getattr(app, "bot_req")("getMyName")
                 if isinstance(res_name, dict):
-                    curr_name = str(res_name.get("name") or "")
+                    curr_name = str(cast("dict[str, object]", res_name).get("name") or "")
             except Exception:
                 pass
             curr_sdesc = ""
             try:
                 res_sdesc = await getattr(app, "bot_req")("getMyShortDescription")
                 if isinstance(res_sdesc, dict):
-                    curr_sdesc = str(res_sdesc.get("short_description") or "")
+                    curr_sdesc = str(cast("dict[str, object]", res_sdesc).get("short_description") or "")
             except Exception:
                 pass
             if curr_sdesc == expected_short_desc:
@@ -791,7 +794,7 @@ class InlineManager:
             try:
                 res_desc = await getattr(app, "bot_req")("getMyDescription")
                 if isinstance(res_desc, dict):
-                    curr_desc = str(res_desc.get("description") or "")
+                    curr_desc = str(cast("dict[str, object]", res_desc).get("description") or "")
             except Exception:
                 pass
             if curr_desc == expected_desc:
@@ -800,7 +803,7 @@ class InlineManager:
             try:
                 res_cmds = await getattr(app, "bot_req")("getMyCommands")
                 if isinstance(res_cmds, list):
-                    curr_cmds = [{"command": getattr(c, "command", c.get("command") if isinstance(c, dict) else ""), "description": getattr(c, "description", c.get("description") if isinstance(c, dict) else "")} for c in res_cmds]
+                    curr_cmds = [{key: _btn_field(cmd, key, "") for key in ("command", "description")} for cmd in cast("list[object]", res_cmds)]
             except Exception:
                 pass
             updates: list[tuple[str, dict[str, Any]]] = [("deleteWebhook", {"drop_pending_updates": True})]
@@ -884,7 +887,7 @@ class InlineManager:
                             if users and isinstance(users[0], dict):
                                 u_dict = cast('dict[str, Any]', users[0])
                                 photo = u_dict.get("photo")
-                                if photo is not None and (not isinstance(photo, dict) or photo.get("_") != "userProfilePhotoEmpty"):
+                                if photo is not None and (not isinstance(photo, dict) or cast("dict[str, object]", photo).get("_") != "userProfilePhotoEmpty"):
                                     if state is not None:
                                         state.set_setting(key, digest)
                                     return
@@ -1003,10 +1006,10 @@ class InlineManager:
                 full_raw = await app.mt.call("users.getFullUser", id=bot)
                 full_body = _result_body(full_raw)
                 fu: Any = full_body.get("full_user", full_body)
-                bi: Any = fu.get("bot_info") if isinstance(fu, dict) else None
+                bi = cast("dict[str, object]", fu).get("bot_info") if isinstance(fu, dict) else None
                 if isinstance(bi, dict):
-                    dp = bi.get("description_photo")
-                    if dp is not None and (not isinstance(dp, dict) or dp.get("_") != "photoEmpty"):
+                    dp = cast("dict[str, object]", bi).get("description_photo")
+                    if dp is not None and (not isinstance(dp, dict) or cast("dict[str, object]", dp).get("_") != "photoEmpty"):
                         return True
                     return False
         except Exception as exc:
@@ -1307,7 +1310,7 @@ class InlineManager:
                 return None
             with trusted_scope():
                 result = await self.runtime.app.mt_bots_export_bot_token(bot=peer, revoke=False)
-            raw = result.get("token") if isinstance(result, dict) else getattr(result, "token", None)
+            raw = _btn_field(result, "token")
             token = _token_in({"message": str(raw or "")})
             return token or None
         except Exception as exc:

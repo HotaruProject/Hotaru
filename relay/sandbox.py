@@ -2618,6 +2618,7 @@ class ModuleSandbox:
         if "screen" in payload:
             spec = payload["screen"]
             if isinstance(spec, dict):
+                spec = cast("dict[str, Any]", spec)
                 form_id = spec.get("form_id") or spec.get("id") or payload.get("form_id") or payload.get("id")
                 form_id_str = str(form_id) if form_id is not None else ""
                 if form_id_str.startswith("screen:"):
