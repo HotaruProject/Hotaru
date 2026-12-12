@@ -239,25 +239,23 @@ wheels = [
 
 [[package]]
 name = "goygram"
-version = "0.8.40"
+version = "0.8.41"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
-    { name = "qrcode" },
-    { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a7/1e/77209160e5efb3d995e74639aff902b3698b15a1a88d5a10a74130765e48/goygram-0.8.40.tar.gz", hash = "sha256:f86c3038e5479042a79cb848cbac0deba9c73fd984240710265abbfffb6a27d0", size = 353010, upload-time = "2026-12-12T15:52:26.138Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/00/09/5f1cc0609540d635a98f0d07c28086756f9ac2215dfdf38ccc5c4c608e6c/goygram-0.8.41.tar.gz", hash = "sha256:a26d6a08d844068d5de7e764f430fad5821e2b8d8f3195922cb1a11d77e3ecc3", size = 372604, upload-time = "2026-12-12T16:39:37.879Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ce/91/2efecc9d6697fb9466b21bdb4eb7fedc891c0987dc4e2a81853cb8624e71/goygram-0.8.40-cp313-abi3-android_24_arm64_v8a.whl", hash = "sha256:c2ffd2b58be313f2e6901b5c568b5e588b5a7b679d91ebb1278432d2970d6d2a", size = 762566, upload-time = "2026-12-12T15:52:13.691Z" },
-    { url = "https://files.pythonhosted.org/packages/02/4b/5f763e5c2cb3c9d23d29938f1f2e8a34014ed7156f4f6e3c3ead53b96987/goygram-0.8.40-cp313-abi3-android_24_x86_64.whl", hash = "sha256:4b29338799dd78ba11be23cc6b24515af403bc77638d50d7d2dfc38b5688750b", size = 777318, upload-time = "2026-12-12T15:52:15.249Z" },
-    { url = "https://files.pythonhosted.org/packages/48/20/4079c868f08f1ee5cc50a6e7edeaedf6fe8fd326b1466e07a6e5107d9512/goygram-0.8.40-cp313-abi3-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl", hash = "sha256:7eac1e372ccc3bb6d4b8a9b19ccea0cff40e7b82a26e5da969e543433bf836d2", size = 1132163, upload-time = "2026-12-12T15:52:16.729Z" },
-    { url = "https://files.pythonhosted.org/packages/82/81/8c8b7366a46d5e1fa479a7aba72600b12881c58455bbae610e2c9f3690e2/goygram-0.8.40-cp313-abi3-macosx_11_0_arm64.whl", hash = "sha256:89cf3df2c02ade38a3a2c7d47c77f6c9c40d0472465d21934f4fdb3b132d0098", size = 722801, upload-time = "2026-12-12T15:52:18.115Z" },
-    { url = "https://files.pythonhosted.org/packages/87/31/6101ece81152acc4cdc36f6348a540f510f0db654152777c327b63fc4031/goygram-0.8.40-cp313-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:887b5504e51c9f3893c46f95204a6fc636db30da8267a13f9f31d9a18151d75a", size = 750879, upload-time = "2026-12-12T15:52:19.355Z" },
-    { url = "https://files.pythonhosted.org/packages/fc/c8/0e455eeac7bf5990a399b0467911ed853c46114f7fbef6dc2f8876e79493/goygram-0.8.40-cp313-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:040f6ddd8a5956d89e1cd70f9b54856cdd1ac39ee2b61c6ab096754aca9b37e4", size = 1168367, upload-time = "2026-12-12T15:52:20.559Z" },
-    { url = "https://files.pythonhosted.org/packages/72/4f/679fbb95d28fbee17f2d68d83e330d4f71b640be207dc1f2d774a7b74857/goygram-0.8.40-cp313-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:84622ea6b1823d3604201fcb3cd791f06b212b15b62b38274df980d0ae272053", size = 928936, upload-time = "2026-12-12T15:52:21.833Z" },
-    { url = "https://files.pythonhosted.org/packages/bc/8d/c9bb9437876445a2be63be39f2b2e2ebd42086131ec83a01e6efc88ba4f8/goygram-0.8.40-cp313-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:dec47435e57e4c12d80010d29311471b7e0f79a7accdcd0d9c036425bd6725a7", size = 978420, upload-time = "2026-12-12T15:52:22.999Z" },
-    { url = "https://files.pythonhosted.org/packages/87/6b/a59e9524bee14aca461dc6217871cf1003acd87fe52b5ead912c7b2e55bf/goygram-0.8.40-cp313-abi3-win_amd64.whl", hash = "sha256:9ba5e50a20a3558babceb0a7ead6512bdc962314ed0dd39c316a7d06879fbb4a", size = 703147, upload-time = "2026-12-12T15:52:24.069Z" },
-    { url = "https://files.pythonhosted.org/packages/bd/b5/282e200355ac02ffb60587eca874930fd5b0d7021bdc81b10e9ecd2fe728/goygram-0.8.40-cp313-abi3-win_arm64.whl", hash = "sha256:166da0c43dc8c8f1bdb77e8e6c3f8e6e50f3b989f8ed49297bf5ba7d872708a8", size = 678605, upload-time = "2026-12-12T15:52:25.094Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/4f/0891d619178c43ffbf9050d5fbdb37a26018f9ca8b8a4459fcf239ab667c/goygram-0.8.41-cp313-abi3-android_24_arm64_v8a.whl", hash = "sha256:73a751f6fd52118d29cb19c1391fe4db5c898bb3f248e574ec57f7d67f11a070", size = 785382, upload-time = "2026-12-12T16:39:23.464Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/2c/43de2eee96b2c7a764eb2599c875cbcb6e3823847b2152b23194ab12aa65/goygram-0.8.41-cp313-abi3-android_24_x86_64.whl", hash = "sha256:39a38e3cff558284c75c1bc9f5d3fb80f6a65c819cc5d90776a934940b79b277", size = 799976, upload-time = "2026-12-12T16:39:25.108Z" },
+    { url = "https://files.pythonhosted.org/packages/98/8b/00079195a4a50e78ce664dcac70d113bb43e642ea4b95747307e24938663/goygram-0.8.41-cp313-abi3-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl", hash = "sha256:b838f42b72fefa3275d67e8f150eef28e97356a8ed6f3a0b0cef46d3ccea3429", size = 1157288, upload-time = "2026-12-12T16:39:26.841Z" },
+    { url = "https://files.pythonhosted.org/packages/30/a8/0c3efb07dee55de2d84ebb8985408e467bb2d87313902608d728b6462e15/goygram-0.8.41-cp313-abi3-macosx_11_0_arm64.whl", hash = "sha256:359b51bd3b6879393602b4500d769b021ceff47b7b6dffe95e352d7282617976", size = 745867, upload-time = "2026-12-12T16:39:28.44Z" },
+    { url = "https://files.pythonhosted.org/packages/86/5d/4d6afedb37e40ce5fbe2bf16e8f06761bebcc715af6d5c5781811a1e9e7b/goygram-0.8.41-cp313-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:b3536805dba1981035455c01a3d2a9b551494a84f014514bb238238cd25a1022", size = 773873, upload-time = "2026-12-12T16:39:29.728Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/bd/1aebef4916a9812079a8b18899632e2e39f68d081d450f627fa16e1fdb0c/goygram-0.8.41-cp313-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:2b0818965be49e5a7ccc72d97231726d48d92d80bdb7fb2ea1ab8692683441bb", size = 1190613, upload-time = "2026-12-12T16:39:31.117Z" },
+    { url = "https://files.pythonhosted.org/packages/41/0c/36aadd642e6d1644c8837d74bdebea958468b026a556e0d856cb358ce282/goygram-0.8.41-cp313-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:80c3475dffd76e202256f73e6fc71ddcb0c6a38178bbc1870650e945ebaca3a0", size = 951520, upload-time = "2026-12-12T16:39:32.517Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/70/5fdb78bfd00786f0d07a98acfda1c2dab5266bef4456d5882df6c2542105/goygram-0.8.41-cp313-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:6f79045acc659a475a0b98d07453fc467be2181e5b6515ada97450e01a1698da", size = 1001317, upload-time = "2026-12-12T16:39:33.815Z" },
+    { url = "https://files.pythonhosted.org/packages/90/f7/9621be60d131023b861b14cbc4f6deb2d66b95cefdb4c10fd1aceb587ea5/goygram-0.8.41-cp313-abi3-win_amd64.whl", hash = "sha256:53407d0691545ac03a439992645f113e6de32d7fcbea6cab93a1e4103c7103b4", size = 725612, upload-time = "2026-12-12T16:39:35.289Z" },
+    { url = "https://files.pythonhosted.org/packages/db/72/a5036780297f8d966126733a3c7525d3281bdc98da0e88b2a824761cbec5/goygram-0.8.41-cp313-abi3-win_arm64.whl", hash = "sha256:88b8dde79579e9e4c92fb2102c1efa93251709f3edd3d703069a542b9555e47a", size = 702377, upload-time = "2026-12-12T16:39:36.613Z" },
 ]
 
 [[package]]
@@ -267,13 +265,17 @@ dependencies = [
     { name = "goygram" },
     { name = "packaging" },
     { name = "psutil" },
+    { name = "qrcode" },
+    { name = "rich" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "goygram", specifier = "==0.8.40" },
+    { name = "goygram", specifier = "==0.8.41" },
     { name = "packaging", specifier = ">=24.2" },
     { name = "psutil", specifier = ">=6.1.0" },
+    { name = "qrcode", specifier = ">=8.2" },
+    { name = "rich", specifier = ">=13.7" },
 ]
 
 [[package]]
