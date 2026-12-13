@@ -553,7 +553,7 @@ main() {
     deploy_mode="${deploy_mode:-1}"
 
     sync_repo() {
-        local target_branch="develop"
+        local target_branch="main"
         install_dir="$(resolve_clean_path "$install_dir" "$default_install_path")"
 
         if [ ! -d "$install_dir" ]; then
@@ -565,12 +565,15 @@ main() {
             fi
         elif [ -d "$install_dir/.git" ]; then
             step_dim "Updating repository in ${install_dir}..."
-            (
-                cd "$install_dir"
-                git fetch origin "$target_branch" >/dev/null 2>&1 || true
-                git checkout "$target_branch" >/dev/null 2>&1 || true
-                git pull origin "$target_branch" >/dev/null 2>&1 || true
-            )
+            if ! (
+                cd "$install_dir" &&
+                git fetch origin "$target_branch" &&
+                git checkout "$target_branch" &&
+                git merge --ff-only "origin/$target_branch"
+            ); then
+                step_error "Could not update Hotaru to $target_branch without overwriting local changes."
+                exit 1
+            fi
         elif [ "$is_hotaru_repo" = false ] && [ ! -f "$install_dir/pyproject.toml" ]; then
             if [ -z "$(ls -A "$install_dir" 2>/dev/null)" ]; then
                 step_dim "Cloning Hotaru into empty directory ${install_dir}..."
@@ -588,14 +591,14 @@ main() {
             if [ -f "$current_dir/docker-compose.yml" ]; then
                 cp "$current_dir/docker-compose.yml" "$install_dir/"
             else
-                curl -fsSL https://raw.githubusercontent.com/HotaruProject/Hotaru/develop/docker-compose.yml -o "$install_dir/docker-compose.yml" 2>/dev/null || true
+                curl -fsSL https://raw.githubusercontent.com/HotaruProject/Hotaru/main/docker-compose.yml -o "$install_dir/docker-compose.yml" 2>/dev/null || true
             fi
         fi
         if [ ! -f "$install_dir/Dockerfile" ]; then
             if [ -f "$current_dir/Dockerfile" ]; then
                 cp "$current_dir/Dockerfile" "$install_dir/"
             else
-                curl -fsSL https://raw.githubusercontent.com/HotaruProject/Hotaru/develop/Dockerfile -o "$install_dir/Dockerfile" 2>/dev/null || true
+                curl -fsSL https://raw.githubusercontent.com/HotaruProject/Hotaru/main/Dockerfile -o "$install_dir/Dockerfile" 2>/dev/null || true
             fi
         fi
         if [ ! -f "$install_dir/.dockerignore" ]; then

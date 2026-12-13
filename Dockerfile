@@ -21,7 +21,7 @@ RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock ./
 
-RUN uv pip install --system "goygram==1.0.0" "pillow>=12.2" "qrcode>=8.2" "rich>=13.7" "psutil>=6.1.0" "packaging>=24.2" "hatchling>=1.25" "hatch-vcs>=0.4"
+RUN uv pip install --system "goygram==2.0.0" "pillow>=12.2" "qrcode>=8.2" "rich>=13.7" "psutil>=6.1.0" "packaging>=24.2" "hatchling>=1.25" "hatch-vcs>=0.4"
 
 COPY . .
 

@@ -25,6 +25,7 @@ from .firewall import trusted_scope
 from .netproxy import NetPolicy, ProxySpec, parse_proxy
 from .emoji import to_entities
 from .rpc import rpcname
+from .secret_policy import reject_secret_chat_rpc, remove_secret_chat_data
 from .jobs import Job
 from hotaru.observatory import scrub_text
 
@@ -156,7 +157,7 @@ def normalize_method(name: str) -> str:
 PROVIDERS: dict[str, dict[str, Any]] = {
     "mt": {
         "title": "Telegram API",
-        "detail": "full userbot MTProto access (messages, media, dialogs, chats, channels, contacts) with account security and payment operations blocked",
+        "detail": "full userbot MTProto access (messages, media, dialogs, chats, channels, contacts) with account security, payment operations, and secret chats blocked",
         "side_effect": "write",
     },
     "files": {
@@ -782,7 +783,8 @@ class CapabilityHost:
             raise PermissionError("mt capability requires a namespaced RPC method")
         if canonical.startswith(("auth.", "phone.") + MT_BLOCKED_PREFIXES) or canonical in MT_BLOCKED:
             raise PermissionError(f"mt method is blocked by policy: {method}")
-        if lowered in ("messages.getbotcallbackanswer", "messages.setbotcallbackanswer"):
+        reject_secret_chat_rpc(method, payload.get("kwargs"))
+        if canonical in ("messages.getbotcallbackanswer", "messages.setbotcallbackanswer"):
             cb_data = str(payload.get("kwargs") or "") + str(payload.get("data") or "")
             if "caps_confirm" in cb_data or "caps_cancel" in cb_data:
                 raise PermissionError("modules are forbidden from interacting with consent screens")
@@ -886,7 +888,7 @@ class CapabilityHost:
         with module_scope(module_id):
             request = getattr(app, rpcname(method))(**kwargs)
             result = await request if timeout is None else await asyncio.wait_for(request, float(timeout))
-        return scrub_blocked_peers(_result_body(result))
+        return scrub_blocked_peers(remove_secret_chat_data(_result_body(result)))
 
     def _audit_mt(self, module_id: str, method: str, payload: dict[str, Any]) -> None:
         observatory = getattr(self.runtime, "observatory", None)

@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, Sequence, cast
 
 from .caps import MT_BLOCKED, MT_BLOCKED_PREFIXES, normalize_method
 from .rpc import rpcname
+from .secret_policy import reject_secret_chat_rpc
 from .denylist import payload_hits_blocked, payload_hits_readonly
 from .firewall import trusted_scope
 from goygram.sugar import extract_sent_message
@@ -79,6 +80,7 @@ class Gateway:
 
     async def call(self, method: str, kwargs: dict[str, Any] | None = None) -> Any:
         self._check(method)
+        reject_secret_chat_rpc(method, kwargs)
         if payload_hits_blocked(kwargs):
             raise PermissionError("mt kwargs target a denied peer")
         if kwargs is not None and payload_hits_readonly(kwargs) and not method.strip().lower().startswith(("messages.get", "messages.search", "channels.get", "stats.get")):

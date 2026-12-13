@@ -85,7 +85,7 @@ def _audit(event: str, args: tuple[Any, ...]) -> None:
         return
     if event in {"open", "os.open"} and args and isinstance(args[0], (str, bytes)):
         value = os.fsdecode(args[0])
-        if _under_protected(value) or value.endswith((".vault", ".session")):
+        if _under_protected(value) or value.endswith((".vault", ".session", ".secret")):
             raise PermissionError("module access to Telegram session storage is denied")
     if event == "import" and args and _active.get():
         name = str(args[0]).split(".", 1)[0].casefold()

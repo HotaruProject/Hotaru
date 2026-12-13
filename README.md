@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/HotaruProject/Hotaru/develop/hotaru/assets/banner.png" alt="Hotaru banner" width="100%">
+  <img src="https://raw.githubusercontent.com/HotaruProject/Hotaru/main/hotaru/assets/banner.png" alt="Hotaru banner" width="100%">
   <br /><br />
 
 [![Python][python-badge]][python-url]
@@ -39,7 +39,7 @@ If a module does not declare the `net` capability, the kernel network namespace 
 
 ### GoyGram async core
 
-Hotaru uses GoyGram for MTProto transport, combining an asynchronous Python interface with native Rust cryptography for message processing and session handling.
+Hotaru uses GoyGram for MTProto transport, with an asynchronous Python interface and a native Rust network engine. Hotaru keeps secret chats disabled; modules cannot send secret-chat RPCs or read their updates.
 
 ### Web dashboard and Telegram Mini App
 
@@ -82,7 +82,7 @@ curl -fsSL https://raw.githubusercontent.com/HotaruProject/Hotaru/main/install.s
 Hotaru includes Compose manifests with namespace sandbox support:
 
 ```bash
-git clone -b develop https://github.com/HotaruProject/Hotaru.git
+git clone -b main https://github.com/HotaruProject/Hotaru.git
 cd Hotaru
 docker compose run --rm hotaru
 docker compose up -d
@@ -96,7 +96,7 @@ docker compose up -d
 Run the LXC setup script to create an isolated container with unconfined nesting:
 
 ```bash
-git clone -b develop https://github.com/HotaruProject/Hotaru.git
+git clone -b main https://github.com/HotaruProject/Hotaru.git
 cd Hotaru
 bash lxc/create.sh
 ```
@@ -109,7 +109,7 @@ bash lxc/create.sh
 Clone the repository and start the onboarding wizard:
 
 ```bash
-git clone -b develop https://github.com/HotaruProject/Hotaru.git
+git clone -b main https://github.com/HotaruProject/Hotaru.git
 cd Hotaru
 uv sync
 uv run python -m hotaru
@@ -141,7 +141,7 @@ This project is licensed under the GNU Affero General Public License v3.0 (AGPL-
 
 [python-badge]: https://img.shields.io/badge/Python-3.13+-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [python-url]: https://www.python.org/
-[goygram-badge]: https://img.shields.io/badge/GoyGram-1.0.0-F58220.svg?style=for-the-badge&logo=telegram&logoColor=white
+[goygram-badge]: https://img.shields.io/badge/GoyGram-2.0.0-F58220.svg?style=for-the-badge&logo=telegram&logoColor=white
 [goygram-url]: https://pypi.org/project/goygram/
 [license-badge]: https://img.shields.io/badge/License-AGPL_3.0-blue.svg?style=for-the-badge
 [license-url]: LICENSE

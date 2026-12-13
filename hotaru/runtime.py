@@ -32,6 +32,7 @@ from relay.inline_tl import answer_tl
 from relay.sandbox import ModuleSandbox
 from relay.caps import CapabilityHost, PROVIDERS as CAP_PROVIDERS
 from relay.rpc import delete_chat_msg
+from relay.secret_policy import install_secret_chat_policy
 from relay.firewall import guard_telegram, install as install_firewall, trusted_scope
 from relay.jobs import route_bot_api
 from relay.context import install_mt_layer
@@ -206,11 +207,11 @@ class Runtime:
                 pass
             vault = user_vault_path(session_dir, uid)
             session_name = str(vault.with_suffix(""))
-            guarded = [vault, vault.with_suffix(".session"), home]
+            guarded = [vault, vault.with_suffix(".session"), vault.with_suffix(".secret"), home]
         else:
             vault = session_dir / f"{self.config.session_name}.vault"
             session_name = str(session_dir / self.config.session_name)
-            guarded = [vault, vault.with_suffix(".session")]
+            guarded = [vault, vault.with_suffix(".session"), vault.with_suffix(".secret")]
         install_firewall(*guarded)
         if self.config.tg_proxy:
             guard_telegram(True)
@@ -237,6 +238,7 @@ class Runtime:
                 default_transport="mtproto" if self.config.api_id is not None else "api",
                 proxy=self.config.tg_proxy,
             )
+            install_secret_chat_policy(self.app)
             route_bot_api(self.app, self.config.tg_proxy)
             install_mt_layer(self.app)
         finally:

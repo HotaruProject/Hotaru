@@ -399,7 +399,15 @@ class _Bridge(logging.Handler):
         level = self._translate.get(record.levelname, "info")
         fields: dict[str, Any] = {"msg": scrub_text(record.getMessage())}
         if record.name == "goygram.mtproto" and (
-            record.msg == "MTProto connection lost, reconnecting in %.1fs"
+            record.msg in {
+                "MTProto connection lost, reconnecting in %.1fs",
+                "MTProto connection lost (%s, pending=%d), reconnecting in %.1fs",
+            }
+            or (record.msg == "MTProto reconnect failed: %s" and isinstance(record.args, tuple)
+                and len(record.args) == 1 and record.args[0] in (
+                    "BrokenPipeError", "ConnectionAbortedError", "ConnectionClosedError",
+                    "ConnectionError", "ConnectionRefusedError", "ConnectionResetError", "TimeoutError",
+                ))
             or (record.msg == "MTProto reconnect failed: %r" and isinstance(record.args, tuple)
                 and len(record.args) == 1 and (
                     isinstance(record.args[0], (ConnectionError, ConnectionClosedError, TimeoutError, asyncio.TimeoutError))
