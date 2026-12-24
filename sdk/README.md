@@ -1,29 +1,33 @@
 # Hotaru SDK
 
-Build multi-file Telegram modules with typed commands, Cogs, translations, assets and locked dependencies. The standalone CLI works with Python 3.11 or later.
+Write Telegram commands as Python classes, keep translations and resources alongside them, then build one TAR.ZST `.hmod` file for Hotaru.
 
-## Install
-
-On Linux, use `python -m pip install 'hotaru-sdk[fast]'` in a virtual environment for the Python Zstandard bindings and uv. With a system `zstd` executable and pip you can use the base package. On Windows and macOS use `python -m pip install hotaru-sdk`.
-
-In Termux run `pkg install python python-pip zstd`, then `python -m pip install hotaru-sdk`.
-
-## Build a module
+## Install from PyPI
 
 ```sh
-hotaru-sdk doctor
+uv tool install hotaru-sdk
+```
+
+Use Python 3.11 or newer. In Termux install the system tools first with `pkg install python uv zstd`. To update later, run `uv tool upgrade hotaru-sdk`.
+
+## Create your first module
+
+Orbit is the sample module you create in this tutorial. You can choose a different project name. The generator creates a greeting command with English and Russian translations.
+
+```sh
 hotaru-sdk new orbit
 cd orbit
-hotaru-sdk cog tools
 hotaru-sdk check
 hotaru-sdk build --frozen
 hotaru-sdk inspect dist/orbit.hmod
 ```
 
-Send `dist/orbit.hmod` to Saved Messages and reply with `.ld` in an SDK-compatible Hotaru installation. Review the permissions before approving. Each SDK package contains a single Zstandard-compressed USTAR archive.
+Open `src/orbit/cogs/greetings.py` to edit the command. Run `hotaru-sdk build --frozen` again after changes. Send `dist/orbit.hmod` to Saved Messages and reply with `.ld` in an SDK-compatible Hotaru installation. Review permissions before approving. Try `.hello Sam`.
 
-Use `hotaru-sdk add httpx` to lock a dependency. With pip, hashes cover the wheels resolved for the current platform. For native dependencies, match the target platform and Python version. Use `hotaru-sdk build --offline` to include compatible wheels. Install `hotaru-sdk[signing]` to sign and verify packages.
+[Read the complete Orbit source](https://hotaruproject.github.io/#docs/sdk-orbit) or [follow the tutorial](https://hotaruproject.github.io/#docs/sdk-quickstart).
 
-The `run` and `dev` commands require the full Hotaru runtime with its Linux sandbox. The standalone package does not start Telegram.
+## Dependencies and local execution
 
-[Documentation](https://hotaruproject.github.io/#docs/sdk-start)
+Use `hotaru-sdk add httpx` to lock a dependency. Run `hotaru-sdk build --offline` to include wheels for the current platform and Python version. Use `uv tool install "hotaru-sdk[signing]"` for signing and verification.
+
+The standalone installation builds modules without Telegram. The optional `run` and `dev` commands require the full Linux runtime and its sandbox in the same environment. See [the simulator guide](https://hotaruproject.github.io/#docs/sdk-cli).

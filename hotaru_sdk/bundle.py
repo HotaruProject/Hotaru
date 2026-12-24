@@ -137,7 +137,7 @@ def files(root: Path):
 def zstd_command() -> str:
     binary = shutil.which("zstd")
     if binary is None:
-        raise ValueError("Install zstd or pip install 'hotaru-sdk[fast]'")
+        raise ValueError("Install zstd or run uv tool install --reinstall hotaru-sdk")
     return binary
 
 

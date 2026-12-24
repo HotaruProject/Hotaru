@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = [
     "packaging>=24.2",
     "tomli-w>=1.1",
-    "zstandard>=0.23; sys_platform == 'win32' or sys_platform == 'darwin'",
+    "zstandard>=0.23; sys_platform != 'android'",
 ]
 
 [project.optional-dependencies]

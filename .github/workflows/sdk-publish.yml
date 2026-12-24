@@ -30,6 +30,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      first_release: ${{ steps.release.outputs.enabled }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -43,6 +45,16 @@ jobs:
       - run: python -m pip install build twine
       - run: python sdk/build_dist.py
       - run: python -m twine check --strict sdk/dist/*
+      - id: release
+        if: >-
+          github.repository == 'HotaruProject/Hotaru' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/develop' &&
+          github.event.before == '551eba6197e1aabee1093db7a7c94078cc60feba' &&
+          github.event.head_commit.message == 'Release hotaru-sdk 1.0.0'
+        run: |
+          test -f sdk/dist/hotaru_sdk-1.0.0-py3-none-any.whl
+          test -f sdk/dist/hotaru_sdk-1.0.0.tar.gz
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: sdk-dist
@@ -77,8 +89,16 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - if: runner.os == 'Linux'
+        run: python -m pip install uv==0.13.15
+      - if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.13'
         run: |
-          python -m pip install --only-binary=:all: zstandard uv
+          uv tool install --python "$(command -v python)" sdk-dist/*.whl
+          cli="$(uv tool dir --bin)/hotaru-sdk"
+          "$cli" doctor
+          "$cli" new orbit
+          cd orbit
+          "$cli" build --frozen
+          "$cli" inspect dist/orbit.hmod
       - run: python sdk-check/verify_dist.py sdk-dist
       - if: runner.os == 'Linux'
         run: |
@@ -120,10 +140,34 @@ jobs:
             hotaru-sdk build --frozen
           '
 
-  publish:
+  first-tag:
     needs: [build, desktop, containers]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-v') && github.repository == 'HotaruProject/Hotaru'
+    if: needs.build.outputs.first_release == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the verified first SDK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=sdk-v1.0.0
+          if current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha 2>/dev/null); then
+            test "$current" = "$GITHUB_SHA"
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          fi
+
+  publish:
+    needs: [build, desktop, containers, first-tag]
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' && github.repository == 'HotaruProject/Hotaru' &&
+      needs.build.result == 'success' && needs.desktop.result == 'success' && needs.containers.result == 'success' &&
+      (startsWith(github.ref, 'refs/tags/sdk-v') || needs.first-tag.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -133,14 +177,15 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.13'
-      - run: python -m pip install twine
+      - run: python -m pip install uv==0.13.15
       - name: Publish SDK to PyPI
         env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
         run: |
-          if [ -z "$TWINE_PASSWORD" ]; then
-            echo "::error::Set the PYPI_API_TOKEN Actions secret for HotaruProject/Hotaru"
-            exit 1
+          if [ -n "$UV_PUBLISH_TOKEN" ]; then
+            uv publish --trusted-publishing never dist/*
+          else
+            echo "::notice::PYPI_API_TOKEN is unavailable, using PyPI Trusted Publishing"
+            unset UV_PUBLISH_TOKEN
+            uv publish --trusted-publishing always dist/*
           fi
-          python -m twine upload --non-interactive dist/*
