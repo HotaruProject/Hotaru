@@ -12,16 +12,21 @@ import tarfile
 import tempfile
 import tomllib
 import weakref
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-import zstandard as zstd
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from . import __version__
+
+try:
+    import zstandard as zstd
+except ImportError:
+    zstd = None
 
 MIB = 1 << 20
 MAX_ARCHIVE = 512 * MIB
@@ -129,26 +134,46 @@ def files(root: Path):
             yield path, name, size
 
 
+def zstd_command() -> str:
+    binary = shutil.which("zstd")
+    if binary is None:
+        raise ValueError("Install zstd or pip install 'hotaru-sdk[fast]'")
+    return binary
+
+
+@contextmanager
+def compressed(path: Path):
+    with path.open("wb") as out:
+        if zstd is not None:
+            with zstd.ZstdCompressor(level=7, write_checksum=True).stream_writer(
+                out
+            ) as writer:
+                yield writer
+            return
+        with subprocess.Popen(
+            [zstd_command(), "-q", "-7", "-c", "-T1"], stdin=subprocess.PIPE, stdout=out
+        ) as proc:
+            assert proc.stdin is not None
+            with proc.stdin as writer:
+                yield writer
+            require(proc.wait() == 0, "Zstandard compression failed")
+
+
 def pack(root: Path, destination: Path) -> Path:
     project(root)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         path = Path(tmp) / "build.hmod"
         with (
-            path.open("wb") as out,
-            zstd.ZstdCompressor(level=7, write_checksum=True).stream_writer(
-                out
-            ) as writer,
+            compressed(path) as writer,
+            tarfile.open(mode="w|", fileobj=writer, format=tarfile.USTAR_FORMAT) as tar,
         ):
-            with tarfile.open(
-                mode="w|", fileobj=writer, format=tarfile.USTAR_FORMAT
-            ) as tar:
-                for file, name, size in files(root):
-                    entry = tarfile.TarInfo(name)
-                    entry.size = size
-                    entry.mode = 0o644
-                    with file.open("rb") as src:
-                        tar.addfile(entry, src)
+            for file, name, size in files(root):
+                entry = tarfile.TarInfo(name)
+                entry.size = size
+                entry.mode = 0o644
+                with file.open("rb") as src:
+                    tar.addfile(entry, src)
         require(
             path.stat().st_size <= MAX_ARCHIVE, "Compressed package exceeds 512 MiB"
         )
@@ -156,11 +181,37 @@ def pack(root: Path, destination: Path) -> Path:
     return destination
 
 
-def extract(path: Path, root: Path) -> Limits:
-    require(path.stat().st_size <= MAX_ARCHIVE, "Compressed package exceeds 512 MiB")
-    limits = Limits()
+@contextmanager
+def decompressed(path: Path):
+    codec = zstd
+    if codec is None:
+        binary = zstd_command()
+        result = subprocess.run(
+            [binary, "-l", str(path.resolve())],
+            check=False,
+            stdout=subprocess.PIPE,
+            timeout=60,
+        )
+        rows = result.stdout.splitlines()
+        require(
+            result.returncode == 0
+            and len(rows) == 2
+            and rows[1].split()[:2] == [b"1", b"0"],
+            "Expected a single Zstandard frame",
+        )
+        with (
+            path.open("rb") as src,
+            subprocess.Popen(
+                [binary, "-q", "-d", "-M64MB", "-c"], stdin=src, stdout=subprocess.PIPE
+            ) as proc,
+        ):
+            assert proc.stdout is not None
+            with proc.stdout as stream:
+                yield stream.read
+            require(proc.wait() == 0, "Invalid Zstandard frame")
+        return
     with path.open("rb") as source:
-        reader = zstd.ZstdDecompressor(max_window_size=64 * MIB).decompressobj()
+        reader = codec.ZstdDecompressor(max_window_size=64 * MIB).decompressobj()
         buf = bytearray()
         offset = 0
 
@@ -174,11 +225,23 @@ def extract(path: Path, root: Path) -> Limits:
                 require(chunk, "Truncated Zstandard frame")
                 try:
                     buf.extend(reader.decompress(chunk))
-                except zstd.ZstdError as exc:
+                except codec.ZstdError as exc:
                     raise ValueError("Invalid Zstandard frame") from exc
             block = bytes(buf[offset : offset + n])
             offset += len(block)
             return block
+
+        yield read
+        require(
+            reader.eof and not reader.unused_data and not source.read(1),
+            "Expected a single Zstandard frame",
+        )
+
+
+def extract(path: Path, root: Path) -> Limits:
+    require(path.stat().st_size <= MAX_ARCHIVE, "Compressed package exceeds 512 MiB")
+    limits = Limits()
+    with decompressed(path) as read:
 
         def take(n: int) -> bytes:
             block = read(n)
@@ -190,10 +253,6 @@ def extract(path: Path, root: Path) -> Limits:
             if block == bytes(512):
                 require(take(512) == bytes(512), "Missing TAR terminator")
                 rest = read(10241)
-                require(
-                    reader.eof and not reader.unused_data and not source.read(1),
-                    "Expected a single Zstandard frame",
-                )
                 require(
                     len(rest) <= 10240 and not any(rest) and len(rest) % 512 == 0,
                     "Unexpected archive trailer",
@@ -276,30 +335,30 @@ def analyze(root: Path, raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
     require(Version(__version__) in SpecifierSet(api), "Incompatible SDK version")
     require(
         Version(".".join(map(str, sys.version_info[:3])))
-        in SpecifierSet(runtime.get("python", ">=3.13")),
+        in SpecifierSet(runtime.get("python", ">=3.11")),
         "Incompatible Python version",
     )
     perms = raw.get("permissions", {})
     require(all(type(v) is bool for v in perms.values()), "Permissions must be boolean")
     caps = sorted(k for k, v in perms.items() if v)
-    manifest: dict[str, Any] = dict(
-        id=name,
-        version=package["version"],
-        name=package.get("name", name),
-        developer=package.get("author", ""),
-        banner=package.get("banner", ""),
-        commands=[],
-        aliases={},
-        watchers=[],
-        tasks={},
-        bot_commands=[],
-        inline_commands=[],
-        capabilities=caps,
-        extensions=raw.get("extensions", {}),
-        config_schema=raw.get("config", {}),
-        after=package.get("after", []),
-        fade="sdk_teardown",
-    )
+    manifest: dict[str, Any] = {
+        "id": name,
+        "version": package["version"],
+        "name": package.get("name", name),
+        "developer": package.get("author", ""),
+        "banner": package.get("banner", ""),
+        "commands": [],
+        "aliases": {},
+        "watchers": [],
+        "tasks": {},
+        "bot_commands": [],
+        "inline_commands": [],
+        "capabilities": caps,
+        "extensions": raw.get("extensions", {}),
+        "config_schema": raw.get("config", {}),
+        "after": package.get("after", []),
+        "fade": "sdk_teardown",
+    }
     imports: set[str] = set()
     found: set[str] = set()
     lexicon = {
@@ -484,38 +543,76 @@ def input_hash(specs: list[str]) -> str:
     return hashlib.sha256(json.dumps(specs).encode()).hexdigest()
 
 
+def pip_lock(src: Path) -> list[dict[str, Any]]:
+    report = src.with_suffix(".json")
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--dry-run",
+            "--ignore-installed",
+            "--only-binary=:all:",
+            "--report",
+            str(report),
+            "-r",
+            str(src),
+        ],
+        check=True,
+        timeout=180,
+        stdout=subprocess.DEVNULL,
+    )
+    rows = []
+    for item in json.loads(report.read_text("utf-8"))["install"]:
+        meta = item["metadata"]
+        digest = item["download_info"]["archive_info"]["hashes"]["sha256"]
+        rows.append(
+            {
+                "requirement": spec(f"{meta['name']}=={meta['version']}"),
+                "hashes": [digest],
+            }
+        )
+    return sorted(rows, key=lambda row: row["requirement"])
+
+
 def lock(root: Path, specs: list[str], offline: bool = False) -> None:
     rows = []
     if specs:
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "requirements.in"
             src.write_text("\n".join(specs) + "\n")
-            cmd = [
-                "uv",
-                "pip",
-                "compile",
-                str(src),
-                "--generate-hashes",
-                "--no-header",
-                "--no-annotate",
-                "--no-build",
-                "--no-strip-extras",
-                "--python",
-                sys.executable,
-            ]
-            result = subprocess.run(
-                cmd, check=True, text=True, stdout=subprocess.PIPE, timeout=180
-            )
-            for line in result.stdout.replace("\\\n", " ").splitlines():
-                if not line or line.startswith("#"):
-                    continue
-                req, *hashes = line.split()
-                rows.append(
-                    {
-                        "requirement": spec(req),
-                        "hashes": [h.removeprefix("--hash=sha256:") for h in hashes],
-                    }
+            if not shutil.which("uv"):
+                rows = pip_lock(src)
+            else:
+                cmd = [
+                    "uv",
+                    "pip",
+                    "compile",
+                    str(src),
+                    "--generate-hashes",
+                    "--no-header",
+                    "--no-annotate",
+                    "--no-build",
+                    "--no-strip-extras",
+                    "--python",
+                    sys.executable,
+                ]
+                result = subprocess.run(
+                    cmd, check=True, text=True, stdout=subprocess.PIPE, timeout=180
                 )
+                for line in result.stdout.replace("\\\n", " ").splitlines():
+                    if not line or line.startswith("#"):
+                        continue
+                    req, *hashes = line.split()
+                    rows.append(
+                        {
+                            "requirement": spec(req),
+                            "hashes": [
+                                h.removeprefix("--hash=sha256:") for h in hashes
+                            ],
+                        }
+                    )
     data = {"format": 1, "input": input_hash(specs), "packages": rows}
     validate_lock(data, specs)
     (root / "hotaru.lock").write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
@@ -664,7 +761,7 @@ class Bundle:
                     stderr=subprocess.PIPE,
                 )
                 os.replace(folder / "lib", self.root / "lib")
-        if os.geteuid() == 0:
+        if getattr(os, "geteuid", lambda: -1)() == 0:
             for path in self.root.rglob("*"):
                 if not path.is_symlink():
                     path.chmod(0o755 if path.is_dir() else 0o644)

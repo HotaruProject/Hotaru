@@ -17,9 +17,9 @@ from packaging.utils import canonicalize_name
 
 from . import __version__
 from .bundle import (
-    Bundle,
     IDENT,
     RESERVED,
+    Bundle,
     build,
     files,
     lock,
@@ -27,6 +27,7 @@ from .bundle import (
     require,
     spec,
     validate_lock,
+    zstd,
 )
 
 
@@ -54,23 +55,25 @@ def new(root: Path, name: str) -> None:
             "version": "1.0.0",
             "entrypoint": f"{name}.main:App",
         },
-        "runtime": {"sdk": "^1.0.0", "python": ">=3.13"},
+        "runtime": {"sdk": "^1.0.0", "python": ">=3.11"},
         "dependencies": {},
         "permissions": {},
         "resources": {"concurrency": 8},
     }
-    (root / "hotaru.toml").write_text(tomli_w.dumps(data))
-    (package / "main.py").write_text("""from hotaru_sdk import Module
+    (root / "hotaru.toml").write_text(tomli_w.dumps(data), encoding="utf-8")
+    (package / "main.py").write_text(
+        """from hotaru_sdk import Module
 from .cogs.greetings import Greetings
 
 
 class App(Module):
     async def setup(self):
         await self.add_cog(Greetings())
-""")
-    (
-        package / "cogs/greetings.py"
-    ).write_text("""from hotaru_sdk import Cog, Context, command
+""",
+        encoding="utf-8",
+    )
+    (package / "cogs/greetings.py").write_text(
+        """from hotaru_sdk import Cog, Context, command
 from ..services.greeting import display_name
 
 
@@ -78,15 +81,21 @@ class Greetings(Cog):
     @command(aliases=["hi"])
     async def hello(self, ctx: Context, *, name: str = "Hotaru"):
         await ctx.reply(ctx.t("greeting", name=display_name(name)), parse_mode=None)
-""")
-    (package / "services/greeting.py").write_text("""def display_name(name: str) -> str:
+""",
+        encoding="utf-8",
+    )
+    (package / "services/greeting.py").write_text(
+        """def display_name(name: str) -> str:
     return name.strip()[:80]
-""")
+""",
+        encoding="utf-8",
+    )
     for lang, text in (("en", "Hello, {name}!"), ("ru", "Привет, {name}!")):
         path = root / f"locales/{lang}.json"
         if not path.exists():
             path.write_text(
-                json.dumps({"greeting": text}, ensure_ascii=False, indent=2) + "\n"
+                json.dumps({"greeting": text}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
             )
     lock(root, [])
 
@@ -101,7 +110,7 @@ def cog(root: Path, name: str) -> None:
         "Automatic registration requires the standard main.py layout",
     )
     main = package / "main.py"
-    source = main.read_text()
+    source = main.read_text("utf-8")
     class_node = next(
         n
         for n in ast.parse(source).body
@@ -120,7 +129,7 @@ def cog(root: Path, name: str) -> None:
     title = "".join(part.capitalize() for part in name.split("_"))
     target = package / "cogs" / f"{name}.py"
     target.parent.mkdir(exist_ok=True)
-    with target.open("x") as f:
+    with target.open("x", encoding="utf-8") as f:
         f.write(f'''from hotaru_sdk import Cog, Context, command
 
 
@@ -133,10 +142,10 @@ class {title}(Cog):
     lines.insert(setup.end_lineno, f"        await self.add_cog({title}())\n")
     lines.insert(class_node.lineno - 1, f"from .cogs.{name} import {title}\n\n\n")
     try:
-        main.write_text("".join(lines))
+        main.write_text("".join(lines), encoding="utf-8")
         project(root)
     except BaseException:
-        main.write_text(source)
+        main.write_text(source, encoding="utf-8")
         target.unlink()
         raise
 
@@ -206,9 +215,9 @@ def migrate(source: Path, root: Path) -> None:
         package = out / "src" / name
         shutil.rmtree(package / "cogs")
         shutil.rmtree(package / "services")
-        (package / "classic.py").write_text(source.read_text("utf-8"))
-        (package / "main.py").write_text("\n".join(parts))
-        manifest = tomllib.loads((out / "hotaru.toml").read_text())
+        (package / "classic.py").write_text(source.read_text("utf-8"), encoding="utf-8")
+        (package / "main.py").write_text("\n".join(parts), encoding="utf-8")
+        manifest = tomllib.loads((out / "hotaru.toml").read_text("utf-8"))
         manifest["package"].update(
             name=raw.get("name", name),
             version=raw["version"],
@@ -223,7 +232,7 @@ def migrate(source: Path, root: Path) -> None:
             req = Requirement(spec(text))
             extras = "[" + ",".join(sorted(req.extras)) + "]" if req.extras else ""
             manifest["dependencies"][req.name + extras] = str(req.specifier) or "*"
-        (out / "hotaru.toml").write_text(tomli_w.dumps(manifest))
+        (out / "hotaru.toml").write_text(tomli_w.dumps(manifest), encoding="utf-8")
         for path in (out / "locales").glob("*.json"):
             path.unlink()
         for lang, dictionary in raw.get("lexicon", {}).items():
@@ -232,7 +241,7 @@ def migrate(source: Path, root: Path) -> None:
                 "Invalid locale",
             )
             (out / "locales" / (lang + ".json")).write_text(
-                json.dumps(dictionary, ensure_ascii=False)
+                json.dumps(dictionary, ensure_ascii=False), encoding="utf-8"
             )
         project(out)
         shutil.copytree(out, root)
@@ -240,15 +249,21 @@ def migrate(source: Path, root: Path) -> None:
 
 def signature(path: Path, key: Path, sign: bool) -> None:
     import hashlib
-    from nacl.signing import SigningKey, VerifyKey
-    from nacl.exceptions import BadSignatureError
+
+    try:
+        from nacl.exceptions import BadSignatureError
+        from nacl.signing import SigningKey, VerifyKey
+    except ImportError as exc:
+        raise ValueError(
+            "Install hotaru-sdk[signing] to sign or verify packages"
+        ) from exc
 
     with path.open("rb") as stream:
         message = (
             b"Hotaru SDK package v1\0" + hashlib.file_digest(stream, "sha256").digest()
         )
     detached = path.with_suffix(".hmod.sig")
-    material = bytes.fromhex(key.read_text().strip())
+    material = bytes.fromhex(key.read_text("utf-8").strip())
     if sign:
         signing = SigningKey(material)
         detached.write_bytes(signing.sign(message).signature)
@@ -303,7 +318,8 @@ def cli() -> None:
         print(folder)
     elif action == "doctor":
         print(f"SDK {__version__} · Python {sys.version.split()[0]} · {sys.platform}")
-        print("uv", shutil.which("uv") or "missing")
+        print("Resolver", shutil.which("uv") or "python -m pip")
+        print("Zstandard", "Python" if zstd else shutil.which("zstd") or "missing")
         print("Runtime", import_runtime())
     elif action == "migrate":
         migrate(args.file, args.target)
@@ -313,7 +329,7 @@ def cli() -> None:
     elif action == "cog":
         cog(root, args.name)
     elif action in ("add", "remove"):
-        raw = tomllib.loads(index.read_text())
+        raw = tomllib.loads(index.read_text("utf-8"))
         req = Requirement(spec(args.name))
         deps = raw.setdefault("dependencies", {})
         for key in list(deps):
@@ -324,7 +340,7 @@ def cli() -> None:
             deps[req.name + extras] = str(req.specifier) or "*"
         original = index.read_bytes()
         try:
-            index.write_text(tomli_w.dumps(raw))
+            index.write_text(tomli_w.dumps(raw), encoding="utf-8")
             lock(root, project(root)["manifest"]["requires"])
         except BaseException:
             index.write_bytes(original)
@@ -378,15 +394,17 @@ def cli() -> None:
                     ]
                 )
             (root / "dist").mkdir(exist_ok=True)
-            (root / "dist" / "COMMANDS.md").write_text("\n".join(pages))
+            (root / "dist" / "COMMANDS.md").write_text(
+                "\n".join(pages), encoding="utf-8"
+            )
             return
         validate_lock(
-            json.loads((root / "hotaru.lock").read_text()), manifest["requires"]
+            json.loads((root / "hotaru.lock").read_text("utf-8")), manifest["requires"]
         )
         if action == "lint":
             for file, rel, _ in files(root):
                 if rel.endswith(".py"):
-                    for i, line in enumerate(file.read_text().splitlines(), 1):
+                    for i, line in enumerate(file.read_text("utf-8").splitlines(), 1):
                         require(
                             not line.endswith((" ", "\t")),
                             f"{rel}:{i} trailing whitespace",

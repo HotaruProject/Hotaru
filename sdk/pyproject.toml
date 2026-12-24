@@ -5,8 +5,23 @@ build-backend = "hatchling.build"
 [project]
 name = "hotaru-sdk"
 version = "1.0.0"
-requires-python = ">=3.13"
-dependencies = ["packaging>=24.2", "zstandard>=0.23", "tomli-w>=1.1", "uv>=0.8", "PyNaCl>=1.5"]
+description = "Create, validate and package multi-file Hotaru modules with Cogs and TAR.ZST bundles"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "packaging>=24.2",
+    "tomli-w>=1.1",
+    "zstandard>=0.23; sys_platform == 'win32' or sys_platform == 'darwin'",
+]
+
+[project.optional-dependencies]
+fast = ["zstandard>=0.23", "uv>=0.8"]
+signing = ["PyNaCl>=1.5"]
+
+[project.urls]
+Repository = "https://github.com/HotaruProject/Hotaru/tree/develop"
+Documentation = "https://hotaruproject.github.io/#docs/sdk-start"
+Issues = "https://github.com/HotaruProject/Hotaru/issues"
 
 [project.scripts]
 hotaru-sdk = "hotaru_sdk.cli:main"
