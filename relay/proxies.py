@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 import asyncio
 import html
 import inspect
@@ -650,10 +651,10 @@ class ForumHelper:
         if state is not None:
             stored_ids = state.get_setting("kernel-forum-topic-ids")
             if isinstance(stored_ids, list):
-                self._kernel_topic_ids.update(int(x) for x in stored_ids if isinstance(x, (int, str)) and str(x).isdigit())
+                self._kernel_topic_ids.update(int(x) for x in cast(Iterable[object], stored_ids) if isinstance(x, (int, str)) and str(x).isdigit())
             stored_titles = state.get_setting("kernel-forum-topic-titles")
             if isinstance(stored_titles, list):
-                self._kernel_topic_titles.update(str(x) for x in stored_titles if x)
+                self._kernel_topic_titles.update(str(x) for x in cast(Iterable[object], stored_titles) if x)
 
     def record_kernel_topic(self, topic_id: int | None = None, title: str | None = None) -> None:
         changed = False
@@ -1508,7 +1509,7 @@ class ForumHelper:
 
     async def delete_messages(self, message_ids: list[int], *, revoke: bool = True, module_id: str | None = None) -> Any:
         is_kernel = bool(module_id and hasattr(self._runtime, "_is_kernel_module") and self._runtime._is_kernel_module(module_id))
-        ids = [int(mid) for mid in message_ids if isinstance(mid, (int, str)) and str(mid).isdigit()]
+        ids = [int(mid) for mid in cast(Iterable[object], message_ids) if isinstance(mid, (int, str)) and str(mid).isdigit()]
         if not ids:
             return None
         if not is_kernel:
@@ -1806,16 +1807,22 @@ class UiHelper:
     def back(self, text: str | None = None, handler: Callable[[Any, Any], Any] | None = None, payload: Any = None) -> dict[str, str]:
         if not text:
             text = self._translate("common.back", "Back") if callable(self._translate) else "Back"
+        if handler is None:
+            raise ValueError("A button handler is required")
         return self.button(text, handler, payload)
 
     def confirm(self, text: str | None = None, handler: Callable[[Any, Any], Any] | None = None, payload: Any = None) -> dict[str, str]:
         if not text:
             text = self._translate("common.confirm", "Confirm") if callable(self._translate) else "Confirm"
+        if handler is None:
+            raise ValueError("A button handler is required")
         return self.button(text, handler, payload, style="success")
 
     def cancel(self, text: str | None = None, handler: Callable[[Any, Any], Any] | None = None, payload: Any = None) -> dict[str, str]:
         if not text:
             text = self._translate("common.cancel", "Cancel") if callable(self._translate) else "Cancel"
+        if handler is None:
+            raise ValueError("A button handler is required")
         return self.button(text, handler, payload, style="danger")
 
     def form(self, text: str, *rows: Any) -> dict[str, Any]:

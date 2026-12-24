@@ -1,0 +1,13 @@
+HOTARU = {
+    "id": "closer",
+    "version": "1.0.0",
+    "commands": ["resolve"],
+    "capabilities": ["events"],
+    "extensions": {"lab.tickets": {"api": "^1.0.0", "publish": ["closed"]}}
+}
+
+
+async def command_resolve(ctx, invocation):
+    ticket = int(invocation.raw_args)
+    event = await ctx.ext.emit("lab.tickets", "closed", {"ticket": ticket, "resolved": True})
+    await ctx.respond(f"Event {event}")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .kernel_events import Extensions
 from relay.context import ContextOperations, MessageOperations
 from relay.translation import translate as _translate_text
 
@@ -514,7 +515,7 @@ class Prefix(str):
         return str(self)
 
 
-class _ForumBoundHelper:
+class ForumBoundHelper:
     def __init__(self, helper: Any, module_id: str) -> None:
         self._helper = helper
         self._module_id = module_id
@@ -602,6 +603,10 @@ class ModuleContext(ContextOperations):
     _response_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     @property
+    def ext(self) -> Extensions:
+        return Extensions(self.runtime, self.module_id)
+
+    @property
     def state(self) -> StateNamespace:
         runtime_state = getattr(self.runtime, "state", None)
         if runtime_state is not None:
@@ -645,7 +650,7 @@ class ModuleContext(ContextOperations):
         if helper is None:
             helper = ForumHelper(self.runtime)
             self.runtime._forum_helper = helper
-        return _ForumBoundHelper(helper, self.module_id)
+        return ForumBoundHelper(helper, self.module_id)
 
     @property
     def inline(self) -> Any:

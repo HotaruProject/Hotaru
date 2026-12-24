@@ -1,0 +1,9 @@
+{
+  "id": "compat",
+  "version": "1.0.0",
+  "kernel_api": 1,
+  "children": ["photo", "xray"],
+  "adapters": ["loader"],
+  "routes": [{"format": "compat.loader@1", "to": "xray"}],
+  "default": "photo"
+}

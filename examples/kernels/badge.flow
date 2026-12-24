@@ -1,0 +1,9 @@
+{
+  "format": "lab.flow@1",
+  "id": "badge",
+  "version": "1.0.0",
+  "extensions": {"lab.badge": {"api": "^1.0.0", "config": {"prefix": "case"}}},
+  "on": {
+    "badge": [{"args": true}, {"call": "lab.badge.render"}, {"say": "{value}"}]
+  }
+}

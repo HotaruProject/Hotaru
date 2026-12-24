@@ -73,7 +73,10 @@ def requirements(raw: object) -> dict[str, Any]:
     check(len(items) <= 32, "Too many extensions")
     for name, value in items.items():
         token(name, SERVICE)
-        item = mapping(value, name, "api required config")
+        item = mapping(value, name, "api required config publish subscribe")
+        for direction in ("publish", "subscribe"):
+            topics = strings(item.get(direction, []), direction)
+            check(len(topics) == len(set(topics)) <= 16, direction)
         token(item.get("api"), r"\^?" + VERSION)
         check(type(item.get("required", True)) is bool, name)
         config = mapping(item.get("config", {}), name)
@@ -107,7 +110,7 @@ class Package:
 
     @classmethod
     def parse(cls, raw: bytes, *, compile_program: bool = False) -> Package:
-        obj = mapping(document(raw), "kernel", "id version kernel_api order children routes default wasm provides formats")
+        obj = mapping(document(raw), "kernel", "id version kernel_api order children routes default wasm provides formats adapters")
         name = token(obj.get("id"))
         version = token(obj.get("version"), VERSION)
         check(type(obj.get("kernel_api")) is int and obj["kernel_api"] == 1, "Expected kernel_api 1")
@@ -130,28 +133,43 @@ class Package:
         if "wasm" in obj:
             check(isinstance(obj["wasm"], str), "wasm")
             exports.add("route" if children else "schedule")
+        adapters = strings(obj.get("adapters", []), "adapters")
+        check(not adapters or adapters == ["loader"], "Expected loader adapter")
         services = mapping(obj.get("provides", {}), "provides")
         check(len(services) <= 24, "Too many services")
         for service, payload in services.items():
             token(service, SERVICE)
             check(not service.startswith("hotaru."), "Reserved namespace")
-            spec = mapping(payload, service, "version fields methods")
+            spec = mapping(payload, service, "version fields methods events")
             token(spec.get("version"), VERSION)
             for field, options in mapping(spec.get("fields", {}), "fields").items():
                 token(field)
                 check(strings(options, field), "Expected at least one choice")
-            methods = mapping(spec.get("methods"), "methods")
-            check(0 < len(methods) <= 32, "methods")
+            events = mapping(spec.get("events", {}), "events")
+            check(len(events) <= 16, "Too many events")
+            for event, shape in events.items():
+                token(event)
+                schema = mapping(shape, event)
+                check(0 < len(schema) <= 8, "Expected 1–8 event fields")
+                for key, kind in schema.items():
+                    token(key)
+                    check(kind in ("text", "int", "bool"), "Unknown event field type")
+            methods = mapping(spec.get("methods", {}), "methods")
+            check((events or methods) and len(methods) <= 32, "methods")
             for method, operation in methods.items():
                 token(method)
                 check(isinstance(operation, str) and len(operation) <= 512, "method")
                 if operation.startswith("wasm:"):
                     exports.add(token(operation[5:]))
+                else:
+                    keys = set(re.findall(r"\{([a-z][a-z0-9_]*)\}", operation))
+                    check(keys <= set(spec.get("fields", {})) | {"value"}, "Unknown template field")
         for fmt, payload in mapping(obj.get("formats", {}), "formats").items():
             token(fmt, SERVICE + r"@[1-9][0-9]{0,3}")
             adapter = mapping(payload, fmt, "suffix commands reply decode")
+            check(fmt not in ("compat.loader@1", "hotaru.pack@1"), "Reserved format")
             token(adapter.get("suffix"), r"\.[a-z][a-z0-9]{0,15}")
-            check(adapter["suffix"] not in (".hmod", ".hkernel"), "Reserved suffix")
+            check(adapter["suffix"] not in (".hmod", ".hkernel", ".py", ".hpack"), "Reserved suffix")
             token(adapter.get("commands", "commands"))
             token(adapter.get("reply", "reply"))
             if "decode" in adapter:
@@ -169,6 +187,7 @@ class Graph:
         self.packages = packages
         self.root = root
         self.services: dict[str, tuple[Package, dict[str, Any]]] = {}
+        self.adapters: dict[str, Package] = {}
         self.formats: dict[str, tuple[Package, dict[str, Any]]] = {}
         self.tree: list[tuple[int, str]] = []
 
@@ -185,6 +204,9 @@ class Graph:
             add(key, 0, set(), False)
         add(root, 0, set(), True)
         for pkg in packages.values():
+            for adapter in pkg.data.get("adapters", []):
+                check(adapter not in self.adapters, f"Conflicting adapter {adapter}")
+                self.adapters[adapter] = pkg
             for field, registry in (("provides", self.services), ("formats", self.formats)):
                 for key, value in mapping(pkg.data.get(field, {}), field).items():
                     check(key not in registry, f"Conflicting provider {key}")
@@ -202,13 +224,15 @@ class Graph:
             check(set(config) == set(fields), f"extensions.{key}.config")
             for field, value in config.items():
                 check(value in fields[field], f"extensions.{key}.config.{field}")
+            for direction in ("publish", "subscribe"):
+                check(set(need.get(direction, [])) <= set(pair[1].get("events", {})), f"Unknown {key} event")
             bound.append(key)
         return bound
 
     def call(self, extensions: dict[str, Any], name: str, method: str, value: object) -> str:
         check(name in self.bind(extensions), "Extension unavailable")
         pkg, spec = self.services[name]
-        op = spec["methods"].get(method)
+        op = spec.get("methods", {}).get(method)
         if not isinstance(op, str) or not isinstance(value, str) or len(value) > 4096:
             raise ValueError("Invalid extension call")
         config = extensions[name].get("config", {})
@@ -222,6 +246,11 @@ class Graph:
         return output
 
     def route(self, module: str, event: str, command: str, fmt: str = "") -> tuple[str, str]:
+        path, order = self.trace(module, event, command, fmt)
+        return path[-1], order
+
+    def trace(self, module: str, event: str, command: str, fmt: str = "") -> tuple[list[str], str]:
+        path = [self.root]
         meta = {"module": module, "event": event, "command": command, "format": fmt}
         pkg = self.packages[self.root]
         while pkg.children:
@@ -234,10 +263,11 @@ class Graph:
                         choice = rule["to"]
                         break
             check(choice in pkg.children, "Invalid route result")
+            path.append(choice)
             pkg = self.packages[choice]
         order = pkg.program.run("schedule", meta) if pkg.program else pkg.data.get("order", "parallel")
         check(order in ("parallel", "per_chat", "per_module", "serial"), "Invalid schedule")
-        return pkg.name, order
+        return path, order
 
 
 def builtins() -> dict[str, Package]:
@@ -248,9 +278,12 @@ def builtins() -> dict[str, Package]:
 
 class Microkernel:
     def __init__(self, runtime: Any, home: Path) -> None:
+        from .kernel_events import EventBus
+        self.events = EventBus(self)
         self.runtime = runtime
         self.path = home / "cores" / "installed.json"
         self.graph = Graph(builtins(), "photo")
+        self.previous: dict[str, bytes] = {}
         self.generation = 0
         self.active = 0
         self.changing = False
@@ -270,7 +303,13 @@ class Microkernel:
                     pkg = Package.parse(source.encode(), compile_program=True)
                     check(name == pkg.name and name not in BUILTINS, "Invalid installed package")
                     packages[name] = pkg
-                self.graph = Graph(packages, token(data["root"]))
+                graph = Graph(packages, token(data["root"]))
+                previous: dict[str, bytes] = {}
+                for key, content in mapping(data.get("previous", {}), "previous").items():
+                    check(key in stored and Package.parse(content.encode()).name == key, "Invalid rollback package")
+                    previous[key] = content.encode()
+                self.graph = graph
+                self.previous = previous
             except Exception:
                 self.fault = "Recovery · Photo"
                 log.error("Invalid kernel store. Using Photo.")
@@ -279,7 +318,11 @@ class Microkernel:
         packages = dict(self.graph.packages)
         root = self.graph.root
         token(name)
-        if action in ("install", "reload"):
+        if action in ("install", "reload", "rollback"):
+            if action == "rollback":
+                check(name in packages and raw == self.previous.get(name), "No previous version")
+            if action == "reload":
+                check(name in packages and raw == packages[name].raw, "Package changed")
             check(name not in BUILTINS, "Built-in kernel")
             pkg = Package.parse(raw, compile_program=compile_program)
             check(pkg.name == name, "Package changed")
@@ -298,9 +341,9 @@ class Microkernel:
             raise ValueError("Invalid action")
         return Graph(packages, root)
 
-    def save(self, graph: Graph) -> None:
+    def save(self, graph: Graph, previous: dict[str, bytes]) -> None:
         stored = {k: pkg.raw.decode("utf-8") for k, pkg in graph.packages.items() if k not in BUILTINS}
-        raw = json.dumps({"root": graph.root, "packages": stored}, ensure_ascii=False).encode()
+        raw = json.dumps({"root": graph.root, "packages": stored, "previous": {key: data.decode() for key, data in previous.items()}}, ensure_ascii=False).encode()
         check(len(raw) <= 8 << 20, "Storage limit")
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, path = tempfile.mkstemp(dir=self.path.parent)
@@ -318,7 +361,7 @@ class Microkernel:
         self.changing = True
         try:
             graph = await asyncio.to_thread(self.plan, action, name, raw, compile_program=True)
-            for _, key in graph.tree:
+            for key in dict.fromkeys([k for _, k in graph.tree] + ([name] if action != "remove" else [])):
                 pkg = graph.packages[key]
                 if pkg.program:
                     trial = Graph(graph.packages, key)
@@ -329,7 +372,14 @@ class Microkernel:
             for module in self.runtime.modules.items():
                 graph.bind(module.loaded.manifest.extensions)
             check(generation == self.generation, "Stale request")
-            self.save(graph)
+            previous = dict(self.previous)
+            if action == "remove":
+                previous.pop(name, None)
+            elif action in ("install", "rollback") and name in self.graph.packages and raw != self.graph.packages[name].raw:
+                previous[name] = self.graph.packages[name].raw
+            self.save(graph, previous)
+            self.previous = previous
+            self.events.queues.clear()
             self.graph = graph
             self.generation += 1
             self.fault = ""
@@ -353,8 +403,14 @@ class Microkernel:
         except Exception:
             self.fault = f"{self.graph.root} → Photo"
             self.graph = Graph(self.graph.packages, "photo")
+            self.events.queues.clear()
             self.generation += 1
+            try:
+                self.save(self.graph, self.previous)
+            except (OSError, ValueError):
+                log.error("Could not persist fallback to Photo.")
             name, order = "photo", "parallel"
+        check(self.active < 1024, "Kernel queue full")
         self.active += 1
         self.idle.clear()
         try:

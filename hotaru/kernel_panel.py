@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from goygram.sugar import extract_sent_message
 from relay.firewall import trusted_scope
-from .microkernel import CONTROL, LIMIT, Microkernel, Package, check
+from .microkernel import BUILTINS, CONTROL, LIMIT, Microkernel, Package, check
 from .modules import ModuleStager, fetch_url_content
 
 MARKER = "HOTARU · KERNEL"
@@ -42,11 +42,22 @@ class Request:
     nonce: str
 
 
+@dataclass(frozen=True)
+class Menu:
+    owner: int
+    bot: Any
+    message: int
+    generation: int
+    start: float
+    choices: dict[str, tuple[str, str, int]]
+
+
 class KernelPanel:
     def __init__(self, runtime: Any, core: Microkernel, clock: Callable[[], float] = time.monotonic) -> None:
         self.runtime = runtime
         self.core = core
         self.clock = clock
+        self.menu: Menu | None = None
         self.request: Request | None = None
         self.timer: asyncio.Task[None] | None = None
         self.busy = False
@@ -119,27 +130,143 @@ class KernelPanel:
             check(path.stat().st_size <= LIMIT, "192 KiB")
             return path.read_bytes()
 
+    async def show(self, selected: str = "", page: int = 0, menu: Menu | None = None) -> None:
+        owner = self.owner()
+        bot = self.runtime.inline.bot_app
+        graph = self.core.graph
+        check(owner and bot and not self.closed and not self.request, "Panel unavailable")
+        generation = self.core.generation
+        choices: dict[str, tuple[str, str, int]] = {}
+        rows: list[list[dict[str, str]]] = []
+        prefix = html.escape(self.runtime.kernel.parser.prefix)
+
+        def button(label: str, action: str, name: str = "", index: int = page) -> dict[str, str]:
+            key = PREFIX + "menu:" + secrets.token_urlsafe(18)
+            choices[key] = (action, name, index)
+            return {"text": label, "callback_data": key}
+
+        lines = [f"<b>{MARKER}</b>", ""]
+        if selected:
+            pkg = graph.packages[selected]
+            lines.append(f"<b>{selected}</b>   v{pkg.version}   ·   API 1")
+            lines.append(self.tr("Встроенное", "Built-in") if selected in BUILTINS else self.tr("Установлено", "Installed"))
+            if graph.root == selected:
+                lines.append(self.tr("Сейчас активно", "Currently active"))
+            lines.append("SHA-256\n<code>" + pkg.digest + "</code>")
+            for field in ("order", "children", "provides", "formats", "adapters"):
+                value = pkg.data.get(field)
+                if value:
+                    detail = value if isinstance(value, str) else ", ".join(value)
+                    lines.append(f"\n<b>{field}</b>   {html.escape(detail[:520])}")
+            if graph.root != selected:
+                rows.append([button(self.tr("Включить", "Activate"), "use", selected)])
+            if selected not in BUILTINS:
+                rows.append([button(self.tr("Перезагрузить", "Reload"), "reload", selected), button(self.tr("Выгрузить", "Unload"), "remove", selected)])
+                previous = self.core.previous.get(selected)
+                if previous:
+                    version = Package.parse(previous).version
+                    rows.append([button(self.tr("Вернуть", "Restore") + " v" + version, "rollback", selected)])
+            rows.append([button(self.tr("Скачать пакет", "Export package"), "export", selected)])
+            rows.append([button(self.tr("‹ Все ядра", "‹ All kernels"), "show")])
+        else:
+            lines.append(self.tr("Активное дерево", "Active tree"))
+            for depth, key in graph.tree:
+                lines.append("　" * depth + ("↳ " if depth else "● ") + f"<b>{key}</b>   {graph.packages[key].version}")
+            if self.core.fault:
+                lines.append(html.escape(self.core.fault))
+            lines.extend(["", self.tr("Задачи", "Tasks") + f"   {self.core.active}   ·   " + self.tr("Очереди", "Queues") + f"   {len(self.core.queues)}"])
+            lines.append(self.tr(f"Ответь <code>{prefix}ldk</code> на файл .hkernel", f"Reply to a .hkernel with <code>{prefix}ldk</code>"))
+            keys = list(graph.packages)
+            pages = math.ceil(len(keys) / 6)
+            for key in keys[6 * page:6 * page + 6]:
+                rows.append([button(("● " if key == graph.root else "") + key + "   ·   " + graph.packages[key].version, "show", key)])
+            if pages > 1:
+                rows.append([button("‹", "show", index=(page - 1) % pages), button(f"{page + 1} / {pages}   ›", "show", index=(page + 1) % pages)])
+            if graph.root != "photo":
+                rows.append([button(self.tr("Вернуться к Photo", "Return to Photo"), "use", "photo")])
+        rows.append([button(self.tr("Закрыть", "Close"), "close")])
+        text = "\n".join(lines)
+        keyboard = {"inline_keyboard": rows}
+        if menu:
+            mid = menu.message
+            await bot.edit_msg(owner, mid, text, parse_mode="HTML", kbd=keyboard)
+        else:
+            sent = await bot.send_msg(owner, text, parse_mode="HTML", kbd=keyboard, noforwards=True)
+            body = extract_sent_message(sent) or {}
+            mid = body.get("message_id") or body.get("id")
+        if type(mid) is int and mid > 0 and not self.closed:
+            self.menu = Menu(owner, bot, mid, generation, self.clock(), choices)
+
+    def bound(self, cb: Any, session: Menu | Request) -> bool:
+        return bool(
+            not self.closed and session.bot is self.runtime.inline.bot_app and getattr(cb, "app", None) is session.bot
+            and getattr(cb, "from_id", None) == session.owner == self.owner()
+            and getattr(cb, "chat_id", None) == session.owner and getattr(cb, "msg_id", None) == session.message
+            and not getattr(cb, "inline_message_id", None)
+        )
+
+    async def navigate(self, cb: Any, data: str) -> None:
+        async with self.lock:
+            menu = self.menu
+            if not menu or not self.bound(cb, menu) or data not in menu.choices:
+                return
+            if menu.generation != self.core.generation or self.clock() - menu.start >= LIFETIME:
+                self.menu = None
+                with contextlib.suppress(Exception):
+                    await cb.answer(self.tr("Открой меню заново", "Reopen the menu"))
+                return
+            action, name, page = menu.choices[data]
+            self.menu = None
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(cb.answer(), 2)
+            if self.closed or self.owner() != menu.owner or menu.bot is not self.runtime.inline.bot_app:
+                return
+            try:
+                with trusted_scope():
+                    if action == "show":
+                        await self.show(name, page, menu)
+                        return
+                    if action == "export":
+                        pkg = self.core.graph.packages[name]
+                        await menu.bot.send_doc(menu.owner, pkg.raw, file_name=name + ".hkernel", caption=MARKER)
+                        self.menu = menu
+                        return
+                    if action != "close":
+                        pkg = Package.parse(self.core.previous[name]) if action == "rollback" else self.core.graph.packages[name]
+                        await self.begin(action, pkg)
+                    text = self.tr("Закрыто", "Closed") if action == "close" else self.tr("Проверь запрос ниже", "Review the request below")
+            except Exception as exc:
+                text = self.tr("Действие недоступно", "Action unavailable")
+                if isinstance(exc, ValueError):
+                    text += " · " + html.escape(str(exc)[:140])
+            with contextlib.suppress(Exception):
+                await menu.bot.edit_msg(menu.owner, menu.message, MARKER + "\n" + text, kbd={"inline_keyboard": []}, parse_mode="HTML")
+
     async def command(self, message: Any, cmd: str, arg: str) -> None:
         bot = self.runtime.inline.bot_app
         owner = self.owner()
         check(owner and bot, self.tr("Запусти служебного бота", "Start the companion bot"))
         graph = self.core.graph
-        prefix = html.escape(self.runtime.kernel.parser.prefix)
         if cmd == "kernel" and not arg:
-            lines = [f"<b>{MARKER}</b>", "", self.tr("Активное дерево", "Active tree")]
-            for depth, key in graph.tree:
-                lines.append("　" * depth + ("↳ " if depth else "● ") + f"<b>{key}</b>   {graph.packages[key].version}")
-            lines.extend(["", self.tr("Установлены", "Installed"), "<code>" + " · ".join(graph.packages) + "</code>"])
-            if self.core.fault:
-                lines.append(html.escape(self.core.fault))
-            lines.append(f"\n<code>{prefix}ldk</code> · {self.tr('ответ на файл', 'reply to file')}\n<code>{prefix}kernel use xray</code>\n<code>{prefix}kernel reset</code>\n<code>{prefix}ulk id</code> · <code>{prefix}rlk id</code> · <code>{prefix}exk id</code>")
-            await bot.send_msg(owner, "\n".join(lines), parse_mode="HTML")
+            async with self.lock:
+                await self.show()
+            return
+        if cmd == "kernel" and arg.startswith("rollback "):
+            key = arg.split(maxsplit=1)[1]
+            check(key in self.core.previous, self.tr("Нет предыдущей версии", "No previous version"))
+            await self.open("rollback", Package.parse(self.core.previous[key]))
             return
         if cmd == "kernel" and arg.startswith("explain "):
-            mid = arg.split(maxsplit=1)[1]
+            parts = arg.split()
+            mid = parts[1]
             manifest = self.core.manifest(mid)
-            name, order = graph.route(mid, "command", next(iter(manifest.commands), ""), manifest.source_format)
-            await bot.send_msg(owner, f"{MARKER}\n{mid} · {graph.root} → {name} · {order}")
+            command = parts[2] if len(parts) > 2 else next(iter(manifest.commands), "")
+            path, order = graph.trace(mid, "command", command, manifest.source_format)
+            services = graph.bind(manifest.extensions)
+            text = f"{MARKER}\n{mid} · {command}\n" + " → ".join(path) + f" · {order}"
+            if services:
+                text += "\n" + ", ".join(services)
+            await bot.send_msg(owner, html.escape(text), noforwards=True, parse_mode="HTML")
             return
         if cmd == "ldk":
             pkg = Package.parse(await self.source(message, arg))
@@ -156,49 +283,60 @@ class KernelPanel:
 
     async def open(self, action: str, pkg: Package) -> None:
         async with self.lock:
-            check(not self.closed and self.request is None and not self.core.changing, self.tr("Уже есть запрос", "Request pending"))
-            owner = self.owner()
-            bot = self.runtime.inline.bot_app
-            check(owner and bot, "Bot unavailable")
-            generation = self.core.generation
-            plan = self.core.plan(action, pkg.name, pkg.raw)
-            for active in self.runtime.modules.items():
-                plan.bind(active.loaded.manifest.extensions)
-            label = {
-                "install": self.tr("Установить и включить", "Install and activate"),
-                "use": self.tr("Переключить", "Switch"),
-                "remove": self.tr("Выгрузить и удалить", "Unload and remove"),
-                "reload": self.tr("Перезагрузить", "Reload"),
-            }[action]
-            title = f"<b>{MARKER}</b>\n\n<b>{label}</b>\n<code>{pkg.name}</code>   v{pkg.version}   ·   API 1\n"
-            title += f"\n{self.tr('Активное ядро', 'Active kernel')}   {self.core.graph.root} → {plan.root}"
-            title += "\n" + ("WebAssembly" if "wasm" in pkg.data else "JSON") + f"   ·   SHA-256 <code>{pkg.digest[:16]}</code>"
-            for key, ru, en in (("children", "Дочерние ядра", "Children"), ("provides", "Службы", "Services"), ("formats", "Форматы", "Formats")):
-                if pkg.data.get(key):
-                    names = ", ".join(pkg.data[key])
-                    check(len(names) <= 900, "Panel limit")
-                    title += f"\n{self.tr(ru, en)}   {html.escape(names)}"
-            if action == "install" and pkg.name in self.core.graph.packages:
-                title += "\n" + self.tr("Заменит установленную версию", "Replaces the installed version")
-            title += "\n\n" + self.tr("Проверь пакет и источник. Подтверждение действует две минуты.", "Check the package and source. Approval expires in two minutes.")
-            nonce = secrets.token_urlsafe(18)
-            sent = await bot.send_msg(owner, title, kbd=self.buttons(nonce, action, WAIT), parse_mode="HTML", noforwards=True)
-            body = extract_sent_message(sent) or {}
-            mid = body.get("message_id") or body.get("id")
-            if type(mid) is not int or mid <= 0 or self.closed:
-                raise ValueError("Invalid message")
-            req = Request(owner, bot, mid, generation, action, pkg, title, self.clock(), nonce)
-            self.request = req
-            self.timer = asyncio.create_task(self.tick(req), name="hotaru:kernel-confirmation")
+            await self.begin(action, pkg)
+
+    async def begin(self, action: str, pkg: Package) -> None:
+        check(not self.closed and self.request is None and not self.core.changing, self.tr("Уже есть запрос", "Request pending"))
+        owner = self.owner()
+        bot = self.runtime.inline.bot_app
+        check(owner and bot, "Bot unavailable")
+        generation = self.core.generation
+        plan = self.core.plan(action, pkg.name, pkg.raw)
+        for active in self.runtime.modules.items():
+            plan.bind(active.loaded.manifest.extensions)
+        label = {
+            "install": self.tr("Установить и включить", "Install and activate"),
+            "use": self.tr("Переключить", "Switch"),
+            "remove": self.tr("Выгрузить и удалить", "Unload and remove"),
+            "rollback": self.tr("Вернуть предыдущую версию", "Restore previous version"),
+            "reload": self.tr("Перезагрузить", "Reload"),
+        }[action]
+        title = f"<b>{MARKER}</b>\n\n<b>{label}</b>\n<code>{pkg.name}</code>   v{pkg.version}   ·   API 1\n"
+        title += f"\n{self.tr('Активное ядро', 'Active kernel')}   {self.core.graph.root} → {plan.root}"
+        title += "\n" + ("WebAssembly" if "wasm" in pkg.data else "JSON") + f"   ·   SHA-256 <code>{pkg.digest}</code>"
+        for key, ru, en in (("children", "Дочерние ядра", "Children"), ("provides", "Службы", "Services"), ("formats", "Форматы", "Formats"), ("adapters", "Адаптеры", "Adapters")):
+            if pkg.data.get(key):
+                names = ", ".join(pkg.data[key])
+                check(len(names) <= 900, "Panel limit")
+                title += f"\n{self.tr(ru, en)}   {html.escape(names)}"
+        if action == "install" and pkg.name in self.core.graph.packages:
+            title += "\n" + self.tr("Заменит установленную версию", "Replaces the installed version")
+        if action == "remove" and pkg.name in self.core.previous:
+            title += "\n" + self.tr("Будет удалена и предыдущая версия.", "The previous version will also be removed.")
+        if any(self.core.events.queues.values()):
+            title += "\n" + self.tr("Непрочитанные события будут удалены.", "Unread module events will be discarded.")
+        title += "\n\n" + self.tr("Проверь пакет и источник. Подтверждение действует две минуты.", "Check the package and source. Approval expires in two minutes.")
+        nonce = secrets.token_urlsafe(18)
+        sent = await bot.send_msg(owner, title, kbd=self.buttons(nonce, action, WAIT), parse_mode="HTML", noforwards=True)
+        body = extract_sent_message(sent) or {}
+        mid = body.get("message_id") or body.get("id")
+        if type(mid) is not int or mid <= 0 or self.closed:
+            raise ValueError("Invalid message")
+        req = Request(owner, bot, mid, generation, action, pkg, title, self.clock(), nonce)
+        self.menu = None
+        self.request = req
+        self.timer = asyncio.create_task(self.tick(req), name="hotaru:kernel-confirmation")
 
     def buttons(self, nonce: str, action: str, left: int) -> dict[str, Any]:
         if left:
             text = self.tr(f"Подождите · {left} с", f"Wait · {left}s")
+            progress = (WAIT - left) * 5 // WAIT
+            text = "●" * progress + "○" * (5 - progress) + "  " + text
             confirm = {"text": text, "callback_data": PREFIX + "wait:" + nonce}
         else:
             confirm = {"text": self.tr("Подтвердить", "Confirm"), "callback_data": PREFIX + "ok:" + self.unlocked, "style": "danger" if action == "remove" else "success"}
         cancel = {"text": self.tr("Отмена", "Cancel"), "callback_data": PREFIX + "cancel:" + nonce}
-        return {"inline_keyboard": [[confirm, cancel]]}
+        return {"inline_keyboard": [[confirm], [cancel]]}
 
     async def edit(self, req: Request, text: str, keyboard: Any = None) -> None:
         with trusted_scope():
@@ -215,20 +353,22 @@ class KernelPanel:
                     age = self.clock() - req.start
                     if age >= LIFETIME:
                         self.clear()
-                        await self.edit(req, MARKER + "\n" + self.tr("Время истекло", "Expired"))
+                        with contextlib.suppress(Exception):
+                            await self.edit(req, MARKER + "\n" + self.tr("Время истекло", "Expired"))
                         return
                     left = max(0, math.ceil(WAIT - age))
                     if left == previous:
                         continue
                     previous = left
-                    if not left:
+                    if not left and not self.unlocked:
                         self.unlocked = secrets.token_urlsafe(24)
                     try:
                         await self.edit(req, req.title, self.buttons(req.nonce, req.action, left))
                     except Exception:
                         if left == 0:
-                            self.clear()
-                            return
+                            previous = -1
+                if previous == -1:
+                    await asyncio.sleep(1)
         finally:
             if self.request is req:
                 self.clear()
@@ -242,6 +382,7 @@ class KernelPanel:
 
     async def close(self) -> None:
         self.closed = True
+        self.menu = None
         task = self.timer
         self.clear()
         if task:
@@ -249,14 +390,12 @@ class KernelPanel:
 
     async def callback(self, cb: Any) -> None:
         data = callback_data(cb)
+        if data.startswith(PREFIX + "menu:"):
+            await self.navigate(cb, data)
+            return
         async with self.lock:
             req = self.request
-            if not req or self.closed or not (
-                req.bot is self.runtime.inline.bot_app and getattr(cb, "app", None) is req.bot
-                and getattr(cb, "from_id", None) == req.owner == self.owner()
-                and getattr(cb, "chat_id", None) == req.owner and getattr(cb, "msg_id", None) == req.message
-                and not getattr(cb, "inline_message_id", None)
-            ):
+            if not req or not self.bound(cb, req):
                 return
             age = self.clock() - req.start
             cancel = data == PREFIX + "cancel:" + req.nonce
@@ -270,7 +409,7 @@ class KernelPanel:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(cb.answer(), 2)
             status = self.tr("Отменено", "Cancelled") if cancel else self.tr("Время истекло", "Expired")
-            if approved and not self.closed and self.clock() - req.start < LIFETIME:
+            if approved and self.bound(cb, req) and self.clock() - req.start < LIFETIME:
                 try:
                     with trusted_scope():
                         await self.core.switch(req.generation, req.action, req.package.name, req.package.raw)

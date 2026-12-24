@@ -1,0 +1,15 @@
+HOTARU = {
+    "id": "inbox",
+    "version": "1.0.0",
+    "commands": ["nextticket"],
+    "capabilities": ["events"],
+    "extensions": {"lab.tickets": {"api": "^1.0.0", "subscribe": ["closed"]}}
+}
+
+
+async def command_nextticket(ctx, invocation):
+    event = await ctx.ext.receive("lab.tickets", "closed")
+    if event:
+        await ctx.respond(f"{event['sender']} · {event['data']['ticket']}", parse_mode=None)
+    else:
+        await ctx.respond("Empty")

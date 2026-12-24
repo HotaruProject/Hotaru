@@ -136,7 +136,7 @@ async def command_ld(ctx: Any, invocation: Any) -> Any:
     action = result["action"]
     if action == "confirm":
         screen = await getattr(runtime, "_render_caps_screen")(
-            result["module_id"], SimpleNamespace(capabilities=result["capabilities"], version=result["version"]),
+            result["module_id"], SimpleNamespace(capabilities=result["capabilities"], version=result["version"], extensions=result["extensions"]),
             result["source"], invocation.chat_id, invocation.message_id,
         )
         if isinstance(screen, tuple):

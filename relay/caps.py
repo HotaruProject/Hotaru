@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 import base64
 import json
 import http.client
@@ -167,6 +168,11 @@ PROVIDERS: dict[str, dict[str, Any]] = {
     "net": {
         "title": "Network",
         "detail": "outbound internet access to public hosts over http, https, ws, wss, tcp, tls and udp; custom methods, headers, query params, json or raw bodies, base64 responses and live streams; private/internal targets and denied hosts are blocked; requests may go through socks4, socks4a, socks5, socks5h or http proxies (per request or the owner default) under the same rules, udp excluded",
+        "side_effect": "write",
+    },
+    "events": {
+        "title": "Module events",
+        "detail": "send and receive declared event fields with other subscribed modules on this account",
         "side_effect": "write",
     },
     "state": {
@@ -537,6 +543,8 @@ class CapabilityHost:
                 return self._file_op(module_id, payload, meta)
             if capability == "net":
                 return await asyncio.get_running_loop().run_in_executor(None, self._net_fetch, module_id, payload, meta)
+            if capability == "events":
+                return self.runtime.microkernel.events.dispatch(module_id, payload)
             if capability == "state":
                 return self._state_op(module_id, payload, meta)
             if capability == "inline":
@@ -871,12 +879,12 @@ class CapabilityHost:
                     extracted_topics.add(rep)
                 elif isinstance(rep, dict):
                     for rkey in ("reply_to_top_id", "top_msg_id", "reply_to_msg_id"):
-                        rval = rep.get(rkey)
+                        rval = cast(dict[str, Any], rep).get(rkey)
                         if isinstance(rval, int) and rval:
                             extracted_topics.add(rval)
                 topics_arg = kwargs.get("topics")
                 if isinstance(topics_arg, list):
-                    for tid in topics_arg:
+                    for tid in cast(Iterable[object], topics_arg):
                         if isinstance(tid, int) and tid:
                             extracted_topics.add(tid)
                 if canonical in ("messages.editforumtopic", "messages.updatepinnedforumtopic", "messages.deletetopichistory"):
@@ -890,7 +898,7 @@ class CapabilityHost:
                     if isinstance(mid_val, int):
                         msg_ids.append(mid_val)
                     elif isinstance(mid_val, (list, tuple, set)):
-                        msg_ids.extend([i for i in mid_val if isinstance(i, int)])
+                        msg_ids.extend([i for i in cast(Iterable[object], mid_val) if isinstance(i, int)])
                     if msg_ids:
                         helper = self._get_forum_helper()
                         for mid in msg_ids:
@@ -948,7 +956,7 @@ class CapabilityHost:
             if isinstance(stored, int) and stored != 0:
                 raw_list.append(stored)
             if isinstance(dead, list):
-                for item in dead:
+                for item in cast(Iterable[object], dead):
                     if isinstance(item, int) and item != 0:
                         raw_list.append(item)
             for cid in raw_list:
@@ -980,19 +988,19 @@ class CapabilityHost:
                 return False
         if isinstance(value, dict):
             for k in ("channel_id", "chat_id"):
-                v = value.get(k)
+                v = cast(dict[str, Any], value).get(k)
                 if isinstance(v, int) and v in forum_ids:
                     return True
-            ident = value.get("id")
+            ident = cast(dict[str, Any], value).get("id")
             if isinstance(ident, int) and ident in forum_ids:
-                ctor = str(value.get("_") or "").lower()
+                ctor = str(cast(dict[str, Any], value).get("_") or "").lower()
                 if not ctor or "channel" in ctor or "chat" in ctor:
                     return True
             for k in ("peer", "channel", "to_peer", "kwargs"):
                 if k in value and self._is_forum_target(value[k], forum_ids):
                     return True
         if isinstance(value, (list, tuple, set)):
-            return any(self._is_forum_target(item, forum_ids) for item in value)
+            return any(self._is_forum_target(item, forum_ids) for item in cast(Iterable[object], value))
         return False
 
     def _get_kernel_topic_ids(self) -> set[int]:
@@ -1001,7 +1009,7 @@ class CapabilityHost:
         if state is not None:
             stored = state.get_setting("kernel-forum-topic-ids", [])
             if isinstance(stored, (list, tuple, set)):
-                ids.update(int(i) for i in stored if isinstance(i, (int, str)) and str(i).isdigit())
+                ids.update(int(i) for i in cast(Iterable[object], stored) if isinstance(i, (int, str)) and str(i).isdigit())
         helper = getattr(self.runtime, "_forum_helper", None)
         if helper is not None and hasattr(helper, "_kernel_topic_ids"):
             ids.update(helper._kernel_topic_ids)
@@ -1014,7 +1022,7 @@ class CapabilityHost:
             if instance is not None:
                 mod_state = getattr(instance, "_state", None)
                 if isinstance(mod_state, dict):
-                    tid = mod_state.get("topic_id") or mod_state.get("topic")
+                    tid = cast(dict[str, Any], mod_state).get("topic_id") or cast(dict[str, Any], mod_state).get("topic")
                     if isinstance(tid, int):
                         ids.add(tid)
                 for attr in ("topic_id", "TOPIC_ID", "topic", "TOPIC"):
@@ -1035,7 +1043,7 @@ class CapabilityHost:
         if state is not None:
             stored = state.get_setting("kernel-forum-topic-titles", [])
             if isinstance(stored, (list, tuple, set)):
-                titles.update(str(s) for s in stored if s)
+                titles.update(str(s) for s in cast(Iterable[object], stored) if s)
         helper = getattr(self.runtime, "_forum_helper", None)
         if helper is not None and hasattr(helper, "_kernel_topic_titles"):
             titles.update(helper._kernel_topic_titles)
@@ -1057,7 +1065,7 @@ class CapabilityHost:
                 translations = getattr(t_obj, "translations", {})
                 for lang_dict in translations.values():
                     if isinstance(lang_dict, dict):
-                        for k, v in lang_dict.items():
+                        for k, v in cast(dict[str, object], lang_dict).items():
                             if k.startswith("kernel.") and k.endswith(".topic") and isinstance(v, str) and v.strip():
                                 titles.add(v.strip())
             except Exception:
@@ -1165,7 +1173,7 @@ class CapabilityHost:
             revoke = bool(payload.get("revoke", True))
             return await helper.delete(message_id, revoke=revoke, module_id=module_id)
         if op == "delete_messages":
-            raw_ids = payload.get("message_ids") or []
+            raw_ids: list[Any] = payload.get("message_ids") or []
             message_ids = [int(i) for i in raw_ids if isinstance(i, (int, str)) and str(i).isdigit()]
             revoke = bool(payload.get("revoke", True))
             return await helper.delete_messages(message_ids, revoke=revoke, module_id=module_id)
@@ -1538,7 +1546,11 @@ class CapabilityHost:
             "version": loaded.manifest.version,
             "digest": loaded.digest,
             "action": action,
-            **({"source": loaded.source, "capabilities": list(loaded.manifest.capabilities)} if action == "confirm" else {}),
+            **({
+                "source": loaded.source,
+                "capabilities": list(loaded.manifest.capabilities),
+                "extensions": loaded.manifest.extensions,
+            } if action == "confirm" else {}),
         }
 
     async def _modules_unload(self, caller_id: str, payload: dict[str, Any]) -> Any:

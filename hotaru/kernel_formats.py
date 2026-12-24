@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import re
 from typing import Any, cast
-from .microkernel import Graph, ID, LIMIT, SERVICE, VERSION, check, document, mapping, requirements, token
+from .kernel_compat import foreign, translate
+from .microkernel import CONTROL, Graph, ID, LIMIT, SERVICE, VERSION, check, document, mapping, requirements, token
 
 
 def source_info(raw: object) -> tuple[str, str, str]:
@@ -14,13 +15,28 @@ def source_info(raw: object) -> tuple[str, str, str]:
     text = source.get("text")
     if not isinstance(text, str) or len(text.encode()) > LIMIT or suffix in (".hmod", ".hkernel"):
         raise ValueError("Invalid source metadata")
-    check(document(text.encode()).get("format") == fmt, "Invalid source format")
+    if fmt == "compat.loader@1":
+        check(suffix == ".py" and foreign(text), "Invalid compatibility source")
+    else:
+        check(suffix != ".py" and (suffix == ".hpack") == (fmt == "hotaru.pack@1"), "Invalid suffix")
+        check(document(text.encode()).get("format") == fmt, "Invalid source format")
     return fmt, suffix, text
 
 
 def convert(graph: Graph, source: str) -> str:
+    if not is_document(source):
+        check("loader" in graph.adapters, "Install the compat kernel to import loader.Module")
+        return translate(source)
     original = document(source.encode())
     fmt = token(original.get("format"), SERVICE + r"@[1-9][0-9]{0,3}")
+    if fmt == "hotaru.pack@1":
+        mapping(original, "hpack", "format kernel_api manifest body")
+        check(type(original.get("kernel_api")) is int and original["kernel_api"] == 1, "Expected kernel_api 1")
+        metadata = mapping(original.get("manifest"), "manifest")
+        body = original.get("body")
+        check("source" not in metadata and isinstance(body, str) and body, "Invalid hpack body")
+        metadata["source"] = {"format": fmt, "suffix": ".hpack", "text": source}
+        return f"HOTARU = {metadata!r}\n{body}\n"
     if fmt not in graph.formats:
         raise ValueError(f"Missing format {fmt}")
     provider, adapter = graph.formats[fmt]
@@ -46,15 +62,29 @@ def convert(graph: Graph, source: str) -> str:
     for name, steps in commands.items():
         token(name)
         items: list[Any] = cast(list[Any], steps) if isinstance(steps, list) else [steps]
-        check(len(items) == 1, "Expected one reply")
-        entry = items[0]
-        if isinstance(entry, dict):
-            step = mapping(cast(dict[str, Any], entry), "reply")
-            check(set(step) == {reply_field}, "Unsupported action")
-            entry = step[reply_field]
-        if not isinstance(entry, str) or not 0 < len(entry) <= 4096:
-            raise ValueError("Invalid reply")
-        lines.extend(("", f"async def command_{name}(ctx, invocation):", f"    await ctx.respond({entry!r}, parse_mode=None)"))
+        check(name not in CONTROL and 1 <= len(items) <= 12, "Expected 1–12 actions")
+        lines.extend(("", f"async def command_{name}(ctx, invocation):", "    value = ''"))
+        for index, entry in enumerate(items):
+            if isinstance(entry, dict):
+                step = mapping(cast(dict[str, Any], entry), "action")
+                check(len(step) == 1, "Expected one action")
+                if reply_field in step:
+                    entry = step[reply_field]
+                elif step.get("args") is True:
+                    lines.append("    value = invocation.raw_args")
+                    continue
+                elif "call" in step:
+                    service, _, method = token(step["call"], SERVICE + r"\." + ID).rpartition(".")
+                    check(service in manifest["extensions"], f"Undeclared extension {service}")
+                    lines.append(f"    value = await ctx.ext.call({service!r}, {method!r}, value)")
+                    continue
+                else:
+                    raise ValueError("Unsupported action")
+            check(index == len(items) - 1, "Reply must be the last action")
+            if not isinstance(entry, str) or not 0 < len(entry) <= 4096:
+                raise ValueError("Invalid reply")
+            lines.append(f"    await ctx.respond({entry!r}.replace('{{value}}', value), parse_mode=None)")
+        check(lines[-1].startswith("    await ctx.respond("), "Missing reply")
     return "\n".join(lines) + "\n"
 
 

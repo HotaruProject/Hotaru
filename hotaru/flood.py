@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Awaitable, cast
 
 from goygram.errors import FloodWaitError
 
@@ -105,7 +105,7 @@ class FloodFallback:
                 if name == "bot" and attempt == 0:
                     reopen = getattr(getattr(self.runtime, "inline", None), "reopen_owner_chat", None)
                     blocked = any(item in str(exc).lower() for item in ("chat not found", "bot was blocked", "forbidden: bot", "peer_id_invalid", "input_user_deactivated"))
-                    if blocked and callable(reopen) and await reopen(chat_id):
+                    if blocked and callable(reopen) and await cast(Awaitable[bool], reopen(chat_id)):
                         attempt += 1
                         return await app.send_msg(chat_id, text, **payload)
                 raise

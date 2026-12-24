@@ -46,6 +46,7 @@ log = logging.getLogger(__name__)
 from .kernel import Kernel
 from .kernel_panel import KernelPanel, PREFIX as KERNEL_PREFIX, callback_data
 from .microkernel import CONTROL, Microkernel
+from .kernel_compat import foreign
 from .kernel_formats import convert, is_document
 from .i18n import Lexicon, SUPPORTED_LANGUAGES, Translator
 from .modules import ModuleStager
@@ -2146,7 +2147,7 @@ class Runtime:
                     source = (await asyncio.to_thread(fetch_url_content, source, max_bytes=self.stager.loader.max_bytes)).decode("utf-8")
                     if not is_document(source) and not source.lstrip().startswith("HOTARU") and "\n" not in source:
                         raise ValueError("Invalid module source")
-                if is_document(source):
+                if is_document(source) or ("\n" in source and not source.lstrip().startswith("HOTARU") and foreign(source)):
                     source = convert(self.microkernel.graph, source)
             with tempfile.TemporaryDirectory(prefix=".hotaru-candidate-") as candidate_dir:
                 if isinstance(source, str) and source.startswith(("https://", "http://")):
@@ -2176,7 +2177,7 @@ class Runtime:
                 caps = list(candidate.manifest.capabilities)
                 child_caps = set(caps)
                 is_consented = self._caps_consented(module_id, candidate.manifest, candidate.digest)
-                if not is_consented and caller_id and caller_id != "catalyst":
+                if not is_consented and "events" not in child_caps and caller_id and caller_id != "catalyst":
                     caller_mod = self.modules.get(caller_id) if self.modules is not None else None
                     caller_caps = set(caller_mod.loaded.manifest.capabilities if caller_mod and caller_mod.loaded and caller_mod.loaded.manifest else ())
                     if self._is_kernel_module(caller_id) or caller_id in ("system", "kernel", "loader"):
@@ -2468,7 +2469,7 @@ class Runtime:
             return set()
         namespace = self.state.namespace(module_id)
         consent: object = namespace.get("caps-consent")
-        if isinstance(consent, list):
+        if isinstance(consent, list) and digest is None:
             return {value for value in cast("list[object]", consent) if isinstance(value, str)}
         if not isinstance(consent, dict):
             return set()
@@ -2487,7 +2488,7 @@ class Runtime:
             return False
         if not manifest.capabilities:
             return True
-        return set(manifest.capabilities).issubset(self._approved_caps(module_id))
+        return set(manifest.capabilities).issubset(self._approved_caps(module_id, digest if "events" in manifest.capabilities else None))
 
     def _mark_caps_consent(self, module_id: str, capabilities: list[str], digest: str) -> None:
         if self.state is not None:
@@ -2496,6 +2497,8 @@ class Runtime:
 
     async def _render_caps_screen(self, module_id: str, manifest: Any, source: str, chat_id: int | str | None, message_id: int, *, caller_id: str | None = None, notice: str | None = None) -> tuple[str, list[list[dict[str, Any]]]] | str:
         capabilities = sorted(set(manifest.capabilities) - self._approved_caps(module_id))
+        if "events" in manifest.capabilities:
+            capabilities = sorted(set(capabilities) | {"events"})
         cap_icons = {
             "mt": '<tg-emoji emoji-id="5258152182150077732">⚡️</tg-emoji>',
             "files": '<tg-emoji emoji-id="5257969839313526622">📁</tg-emoji>',
@@ -2519,6 +2522,9 @@ class Runtime:
             else:
                 title = cap
                 detail = self.t("runtime.unknown_capability", "unknown capability (denied)")
+            if cap == "events":
+                channels = [f"{direction} {key}.{event}" for key, spec in manifest.extensions.items() for direction in ("publish", "subscribe") for event in spec.get(direction, [])]
+                detail += " · " + ", ".join(channels)
             caps_blocks.append(f"{c_icon} <b>{html.escape(title)}</b> (<code>{html.escape(cap)}</code>)<br><i>{html.escape(detail)}</i>")
         caps_body = "<br><br>".join(caps_blocks) if caps_blocks else f"<i>{html.escape(self.t('common.none'))}</i>"
         req_title = "Запрашиваемые права:" if getattr(self.config, "language", "en") == "ru" else "Requested capabilities:"
@@ -3045,7 +3051,7 @@ class Runtime:
         loaded = self.modules.loader.load(source_path)
         if loaded.manifest.module_id != module_id:
             raise ValueError("module id mismatch")
-        if not set(loaded.manifest.capabilities).issubset(self._approved_caps(module_id)):
+        if not self._caps_consented(module_id, loaded.manifest, loaded.digest):
             raise ValueError("capabilities changed; !trust required")
         await self.activate_module(source_path, backup=False)
         self._mark_caps_consent(module_id, list(loaded.manifest.capabilities), loaded.digest)
@@ -3337,7 +3343,7 @@ class Runtime:
         async with self._singularity_lock:
             try:
                 with trusted_scope():
-                    from singularity import SingularityKernel
+                    from singularity.kernel import SingularityKernel
 
                     if self.singularity is None:
                         self.singularity = SingularityKernel(self)

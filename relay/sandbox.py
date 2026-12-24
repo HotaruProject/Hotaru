@@ -616,6 +616,13 @@ class ExtensionProxy:
         return _cap_call("$extension", {"name": name, "method": method, "value": value})
 
 
+    async def emit(self, name, event, data):
+        return _cap_call("events", {"op": "emit", "name": name, "event": event, "data": data})
+
+    async def receive(self, name, event):
+        return _cap_call("events", {"op": "receive", "name": name, "event": event})
+
+
 class SandboxContext(ContextOperations):
     def __init__(self, tools, payload):
         payload = payload or {}
@@ -2205,7 +2212,7 @@ class ModuleSandbox:
         core = getattr(self.runtime, "microkernel", None)
         if core is not None and self.runtime.modules.get(module_id) is not None:
             manifest = core.manifest(module_id)
-            payload = dict(payload, extensions=core.graph.bind(manifest.extensions))
+            payload = dict(payload)
             event = str(payload.get("source", "command"))
             if target and target.startswith("watcher_"):
                 event = "watcher"
@@ -2214,7 +2221,9 @@ class ModuleSandbox:
             if nav is None and event in ("command", "edit", "watcher", "bot", "inline"):
                 chat = payload.get("chat_id") or getattr(source, "from_id", None)
                 async with core.enter(module_id, event, command, chat):
+                    payload["extensions"] = core.graph.bind(core.manifest(module_id).extensions)
                     return await self.execute(module_id, command, args, payload, source, target, context, nav)
+            payload["extensions"] = core.graph.bind(manifest.extensions)
         return await self.execute(module_id, command, args, payload, source, target, context, nav)
 
     async def execute(self, module_id: str, command: str, args: list[str], payload: dict[str, Any], source: Any = None, target: str | None = None, context: Any = None, nav: Any = None) -> Any:
@@ -2228,6 +2237,7 @@ class ModuleSandbox:
         })
         payload.setdefault("language", context.i18n.language)
         payload["from_id"] = getattr(source, "from_id", None)
+        payload["out"] = bool(getattr(source, "out", False))
         payload["prefix"] = self.runtime.config.prefix
         payload["memory"] = getattr(self.runtime, "get_memory_usage", lambda: 0)()
         rid = self._next_rid()
@@ -2659,6 +2669,7 @@ class ModuleSandbox:
         if "screen" in payload:
             spec = payload["screen"]
             if isinstance(spec, dict):
+                spec = cast(dict[str, Any], spec)
                 form_id = spec.get("form_id") or spec.get("id") or payload.get("form_id") or payload.get("id")
                 form_id_str = str(form_id) if form_id is not None else ""
                 if form_id_str.startswith("screen:"):
@@ -2830,6 +2841,15 @@ class ModuleSandbox:
 
         return handler
 
+    @staticmethod
+    def _close_pipes(process: subprocess.Popen[bytes]) -> None:
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
     def stop_module(self, module_id: str) -> bool:
         process = self._workers.get(module_id)
         pump = self._pumps.pop(module_id, None)
@@ -2850,6 +2870,11 @@ class ModuleSandbox:
                 except Exception as exc:
                     log.error("sandbox stop failed for module %s: %s: %s", module_id, type(exc).__name__, exc)
                     return False
+        if process is not None:
+            self._close_pipes(process)
+        core = getattr(self.runtime, "microkernel", None)
+        if core is not None:
+            core.events.forget(module_id)
         self._module_defs.pop(module_id, None)
         self._module_deps.pop(module_id, None)
         self._module_requires.pop(module_id, None)
@@ -2956,6 +2981,9 @@ class ModuleSandbox:
                     p.wait(timeout=0.1)
                 except Exception:
                     pass
+
+            if p.poll() is not None:
+                self._close_pipes(p)
 
         try:
             loop = asyncio.get_running_loop()

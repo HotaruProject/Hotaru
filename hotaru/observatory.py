@@ -369,10 +369,8 @@ class SecretRedactionFilter(logging.Filter):
         if record.args:
             if isinstance(record.args, dict):
                 record.args = {k: (scrub_text(v) if isinstance(v, str) else v) for k, v in record.args.items()}
-            elif isinstance(record.args, tuple):
-                record.args = tuple((scrub_text(v) if isinstance(v, str) else v) for v in record.args)
-            elif isinstance(record.args, list):
-                record.args = [(scrub_text(v) if isinstance(v, str) else v) for v in record.args]
+            elif isinstance(record.args, (tuple, list)):
+                record.args = tuple((scrub_text(v) if isinstance(v, str) else v) for v in cast(tuple[object, ...] | list[object], record.args))
         return True
 
 

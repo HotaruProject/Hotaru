@@ -372,6 +372,8 @@ class HmodLoader:
         from .microkernel import CONTROL, requirements
         try:
             extensions = requirements(raw.get("extensions", {}))
+            if any(x.get("publish") or x.get("subscribe") for x in extensions.values()) and "events" not in cast(list[str], capabilities):
+                raise ModuleValidationError("Event channels require the events capability")
             fmt, suffix, original = source_info(raw.get("source"))
         except ValueError as exc:
             raise ModuleValidationError(str(exc)) from exc
