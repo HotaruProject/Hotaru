@@ -603,6 +603,19 @@ _template_providers = {}
 _template_resolving = set()
 
 
+class ExtensionProxy:
+    def __init__(self, names):
+        self.names = frozenset(names)
+
+    def has(self, name):
+        return name in self.names
+
+    async def call(self, name, method, value):
+        if not self.has(name):
+            raise ValueError("Extension unavailable")
+        return _cap_call("$extension", {"name": name, "method": method, "value": value})
+
+
 class SandboxContext(ContextOperations):
     def __init__(self, tools, payload):
         payload = payload or {}
@@ -611,6 +624,7 @@ class SandboxContext(ContextOperations):
         self.args = list(payload.get("args") or [])
         self.topic_id = payload.get("topic_id")
         self.state = _StateProxy()
+        self.ext = ExtensionProxy(payload.get("extensions", ()))
         self.tools = SimpleNamespace(**{k: v for k, v in (tools or {}).items()})
         self._msg = payload
 
@@ -2188,6 +2202,22 @@ class ModuleSandbox:
         return True
 
     async def call(self, module_id: str, command: str, args: list[str], payload: dict[str, Any], source: Any = None, target: str | None = None, context: Any = None, nav: Any = None) -> Any:
+        core = getattr(self.runtime, "microkernel", None)
+        if core is not None and self.runtime.modules.get(module_id) is not None:
+            manifest = core.manifest(module_id)
+            payload = dict(payload, extensions=core.graph.bind(manifest.extensions))
+            event = str(payload.get("source", "command"))
+            if target and target.startswith("watcher_"):
+                event = "watcher"
+            if event == "new":
+                event = "command"
+            if nav is None and event in ("command", "edit", "watcher", "bot", "inline"):
+                chat = payload.get("chat_id") or getattr(source, "from_id", None)
+                async with core.enter(module_id, event, command, chat):
+                    return await self.execute(module_id, command, args, payload, source, target, context, nav)
+        return await self.execute(module_id, command, args, payload, source, target, context, nav)
+
+    async def execute(self, module_id: str, command: str, args: list[str], payload: dict[str, Any], source: Any = None, target: str | None = None, context: Any = None, nav: Any = None) -> Any:
         context = context or self.runtime.context_factory.create(module_id, source)
         config = context.config
         payload = dict(payload, version=context.version, started_at=self.runtime.started_at, mt_layer=_mt_layer_payload(self.runtime), config={
@@ -2422,6 +2452,11 @@ class ModuleSandbox:
             self._waiters.get(module_id, {}).pop(rid, None)
 
     async def _write_reply(self, process: subprocess.Popen[bytes], reply: dict[str, Any]) -> None:
+        from relay.denylist import kernel_private
+        if kernel_private(reply):
+            if "cid" not in reply:
+                raise PermissionError("Private kernel channel")
+            reply = {"kind": reply.get("kind"), "cid": reply["cid"], "ok": False, "error": "Private kernel channel"}
         async with self._write_lock():
             def write() -> None:
                 if process.poll() is None and process.stdin is not None:
@@ -2443,7 +2478,13 @@ class ModuleSandbox:
             if cap_host is not None or name in ("$template", "$sys"):
                 try:
                     self._check_screen_call(module_id, rid)
-                    if name == "$sys":
+                    if name == "$extension":
+                        core = self.runtime.microkernel
+                        if core is None or (module_id, rid) not in self._respond_contexts:
+                            raise PermissionError("Unbound extension call")
+                        declared = core.manifest(module_id).extensions
+                        result = core.graph.call(declared, payload["name"], payload["method"], payload["value"])
+                    elif name == "$sys":
                         op = payload.get("op")
                         if op in ("memory", "ram"):
                             result = getattr(self.runtime, "get_memory_usage", lambda: 0)()

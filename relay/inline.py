@@ -1621,6 +1621,12 @@ class InlineManager:
         return result
 
     async def _dispatch_callback(self, callback: Any) -> None:
+        from hotaru.kernel_panel import PREFIX, callback_data
+        if callback_data(callback).startswith(PREFIX):
+            panel = getattr(self.runtime, "kernel_panel", None)
+            if panel is not None:
+                await panel.callback(callback)
+            return
         data = getattr(callback, "data", None)
         log.info(
             "inline callback data=%r inline_id=%s msg_id=%s from=%s",
@@ -1677,6 +1683,9 @@ class InlineManager:
                 self._chosen_pending.discard(token)
 
     async def _dispatch_bot_pm(self, message: Any) -> None:
+        panel = getattr(self.runtime, "kernel_panel", None)
+        if panel is not None and panel.hidden(message):
+            return
         security = getattr(self.runtime, "security", None)
         if security is not None:
             from hotaru.security import AccessVerdict

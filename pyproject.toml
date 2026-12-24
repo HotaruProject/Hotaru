@@ -12,6 +12,7 @@ dependencies = [
     "goygram==0.8.32",
     "packaging>=24.2",
     "psutil>=6.1.0",
+    "wasmtime==51.0.0",
 ]
 
 [project.scripts]
@@ -30,3 +31,4 @@ packages = ["hotaru", "relay", "singularity"]
 [tool.hatch.build.targets.wheel.force-include]
 "constellations" = "hotaru/constellations"
 "lexicon" = "hotaru/lexicon"
+"cores" = "hotaru/cores"

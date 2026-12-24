@@ -44,6 +44,9 @@ from goygram.security import bootstrap_session
 
 log = logging.getLogger(__name__)
 from .kernel import Kernel
+from .kernel_panel import KernelPanel, PREFIX as KERNEL_PREFIX, callback_data
+from .microkernel import CONTROL, Microkernel
+from .kernel_formats import convert, is_document
 from .i18n import Lexicon, SUPPORTED_LANGUAGES, Translator
 from .modules import ModuleStager
 from .activation import ModuleManager
@@ -119,6 +122,8 @@ class Runtime:
     started_at: float = field(default_factory=time.monotonic, init=False)
     app: Any = None
     kernel: Kernel | None = None
+    microkernel: Microkernel | None = None
+    kernel_panel: KernelPanel | None = None
     state: StateStore | None = None
     access: Any = None
     account_manager: Any = None
@@ -272,7 +277,8 @@ class Runtime:
 
         user_aliases = self.state.get_setting("user_aliases", {})
         for alias, command in user_aliases.items():
-            self.kernel.registry.register_alias(alias, command)
+            if alias.casefold() not in CONTROL:
+                self.kernel.registry.register_alias(alias, command)
         self.capabilities = CapabilityBroker()
         self.context_factory = ModuleContextFactory(self.state, self.responses, self)
         cb_secret = self.state.get_setting("callback_secret")
@@ -456,6 +462,8 @@ class Runtime:
         asyncio.create_task(self._deliver_restart_finish(notice), name="hotaru:restart-finish")
 
     async def _on_callback(self, callback: Any) -> object | None:
+        if callback_data(callback).startswith(KERNEL_PREFIX):
+            return None
         if self.callbacks is None:
             return None
         try:
@@ -1773,6 +1781,8 @@ class Runtime:
         await answer_tl(query, results=[result], cache_time=0, is_personal=True)
 
     async def _on_inline_callback(self, callback: Any) -> Any:
+        if callback_data(callback).startswith(KERNEL_PREFIX):
+            return None
         if self.security is None or self.callbacks is None:
             return None
         sender_id = getattr(callback, "from_id", None)
@@ -2130,6 +2140,14 @@ class Runtime:
         if self.stager is None or self.state is None:
             raise RuntimeError(self.t('runtime.not_ready'))
         with trusted_scope():
+            if isinstance(source, str) and self.microkernel is not None:
+                if source.startswith(("https://", "http://")):
+                    from .modules import fetch_url_content
+                    source = (await asyncio.to_thread(fetch_url_content, source, max_bytes=self.stager.loader.max_bytes)).decode("utf-8")
+                    if not is_document(source) and not source.lstrip().startswith("HOTARU") and "\n" not in source:
+                        raise ValueError("Invalid module source")
+                if is_document(source):
+                    source = convert(self.microkernel.graph, source)
             with tempfile.TemporaryDirectory(prefix=".hotaru-candidate-") as candidate_dir:
                 if isinstance(source, str) and source.startswith(("https://", "http://")):
                     candidate = self.stage_module_url(source, candidate_dir)
@@ -2414,6 +2432,10 @@ class Runtime:
             if target_path is None and source_bytes is None:
                 return self.t('runtime.module_missing', module_id=module_id)
             file_name = f"{module_id}.hmod"
+            if active is not None and active.loaded.manifest.source_format:
+                target_path = None
+                source_bytes = active.loaded.manifest.original_source.encode("utf-8")
+                file_name = module_id + active.loaded.manifest.source_suffix
             caption = self.t('runtime.export_caption', module=module_id, version=version)
             import tempfile
             temp_path: str | None = None
@@ -2815,7 +2837,7 @@ class Runtime:
             user_aliases = self.state.get_setting("user_aliases", {})
             if isinstance(user_aliases, dict) and hasattr(self.kernel, "registry"):
                 for alias, command in cast('dict[object, object]', user_aliases).items():
-                    if isinstance(alias, str) and isinstance(command, str):
+                    if isinstance(alias, str) and isinstance(command, str) and alias.casefold() not in CONTROL:
                         self.kernel.registry.register_alias(alias, command)
             self.kernel.suspended = self.state.get_setting("suspended") == "1"
 
@@ -3365,6 +3387,10 @@ class Runtime:
             assert app is not None
             try:
                 await self.authorize()
+                if self.kernel is not None and self.microkernel is None:
+                    self.microkernel = Microkernel(self, self.config.state_path.parent)
+                    self.kernel_panel = KernelPanel(self, self.microkernel)
+                    self.kernel.panel = self.kernel_panel
                 session_user = getattr(getattr(app, "session", None), "data", {}).get("user", {})
                 set_premium(bool(session_user.get("premium")))
                 self._premium_task = asyncio.create_task(self._init_premium(), name="hotaru:init-premium")
@@ -3521,6 +3547,8 @@ class Runtime:
             await step("tasks", asyncio.gather(*pending, return_exceptions=True))
             if self._loop_guard is not None:
                 sync("loop-guard", self._loop_guard.stop)
+            if self.kernel_panel is not None:
+                await step("kernel-panel", self.kernel_panel.close())
             if self.inline is not None:
                 await step("inline", self.inline.stop(), 15.0)
             if self._forms is not None:

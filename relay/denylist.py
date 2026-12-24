@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Callable, cast
+from typing import Any, Callable, cast
 
 BLOCKED_HOSTS = ("my.telegram.org",)
 BLOCKED_PEER_IDS = ()
@@ -119,3 +119,28 @@ def payload_hits_blocked(payload: object) -> bool:
 
 def payload_hits_readonly(payload: object) -> bool:
     return _payload_hits(payload, is_readonly_peer)
+
+
+def kernel_private(value: object, depth: int = 0) -> bool:
+    if depth > 48:
+        return True
+    if isinstance(value, str):
+        return "HOTARU · KERNEL" in value or "hk1:" in value
+    if isinstance(value, (bytes, bytearray)):
+        return b"hk1:" in value or b"HOTARU \xc2\xb7 KERNEL" in value
+    if isinstance(value, dict):
+        return any(kernel_private(v, depth + 1) for v in cast(dict[object, object], value).values())
+    if isinstance(value, (tuple, list)):
+        return any(kernel_private(v, depth + 1) for v in cast(list[object], value))
+    return False
+
+
+def kernel_target(payload: object, info: Any) -> bool:
+    ident = getattr(info, "bot_id", None)
+    username = str(getattr(info, "username", "") or "").lstrip("@").casefold()
+
+    def match(peer: object) -> bool:
+        return bool(ident and (peer == ident or str(peer) == str(ident) or
+                    username and isinstance(peer, str) and peer.lstrip("@").casefold() == username))
+
+    return _payload_hits(payload, match)

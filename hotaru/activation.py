@@ -345,6 +345,9 @@ class ModuleManager:
             raise ActivationError(f"module is already active: {loaded.manifest.module_id}")
         if not is_kernel and loaded.manifest.module_id in KERNEL_MODULES:
             raise ActivationError("kernel module identity is reserved")
+        panel = getattr(kernel, "panel", None)
+        if not is_kernel and panel is not None:
+            panel.core.graph.bind(loaded.manifest.extensions)
         if not is_kernel and sandbox is None:
             raise ActivationError("external modules require a sandbox")
         requires = [str(item) for item in (getattr(loaded.manifest, "requires", ()) or ())]
@@ -377,6 +380,8 @@ class ModuleManager:
             for name in loaded.manifest.commands:
                 if not name or any(c.isspace() for c in name):
                     import traceback; traceback.print_exc(); raise ActivationError(f"module command is invalid: {name}")
+            if panel is not None:
+                panel.core.graph.bind(loaded.manifest.extensions)
             commands = self.binder.bind_sandbox(loaded, kernel)
             instance = ModuleInstance(loaded, {"__sandbox__": True}, commands)
             active = ActiveModule(loaded, instance)

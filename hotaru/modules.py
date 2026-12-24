@@ -11,7 +11,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -47,6 +47,10 @@ class ModuleManifest:
     bot_commands: tuple[str, ...] = ()
     name: str = ""
     developer: str = ""
+    extensions: dict[str, Any] = field(default_factory=dict)
+    source_format: str = ""
+    source_suffix: str = ""
+    original_source: str = ""
 
     @property
     def description(self) -> str:
@@ -364,6 +368,15 @@ class HmodLoader:
             publications[name] = dict(metadata, scope=scope, modules=consumers)
             publications[name]["value" if has_value else "provider"] = value if has_value else provider
 
+        from .kernel_formats import source_info
+        from .microkernel import CONTROL, requirements
+        try:
+            extensions = requirements(raw.get("extensions", {}))
+            fmt, suffix, original = source_info(raw.get("source"))
+        except ValueError as exc:
+            raise ModuleValidationError(str(exc)) from exc
+        if any(cmd.casefold() in CONTROL for cmd in cast(list[str], commands)):
+            raise ModuleValidationError("kernel control command is reserved")
         return ModuleManifest(
             module_id,
             version,
@@ -384,6 +397,10 @@ class HmodLoader:
             tuple(cast("list[str]", bot_commands)),
             name=name,
             developer=developer,
+            extensions=extensions,
+            source_format=fmt,
+            source_suffix=suffix,
+            original_source=original,
         )
 
     @staticmethod

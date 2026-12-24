@@ -1,0 +1,20 @@
+HOTARU = {
+    "id": "tickets",
+    "version": "1.0.0",
+    "commands": ["ticket"],
+    "capabilities": [],
+    "extensions": {
+        "lab.badge": {
+            "api": "^1.0.0",
+            "required": False,
+            "config": {"prefix": "ticket"}
+        }
+    }
+}
+
+async def command_ticket(ctx, invocation):
+    label = "42"
+    ext = getattr(ctx, "ext", None)
+    if ext is not None and ext.has("lab.badge"):
+        label = await ext.call("lab.badge", "render", label)
+    await ctx.respond(label)

@@ -20,7 +20,7 @@ from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 
-from .denylist import is_blocked_host, is_blocked_peer, is_readonly_peer, payload_hits_blocked, payload_hits_readonly
+from .denylist import kernel_private, kernel_target, is_blocked_host, is_blocked_peer, is_readonly_peer, payload_hits_blocked, payload_hits_readonly
 from .firewall import trusted_scope
 from .netproxy import NetPolicy, ProxySpec, parse_proxy
 from .emoji import to_entities
@@ -501,7 +501,20 @@ class CapabilityHost:
             or self.runtime._caps_consented(module_id, manifest, active.loaded.digest)
         )
 
+    def guard_panel(self, payload: dict[str, Any]) -> None:
+        inline = getattr(self.runtime, "inline", None)
+        if kernel_private(payload) or kernel_target(payload, getattr(inline, "info", None)):
+            raise PermissionError("Private kernel channel")
+
     async def call(self, module_id: str, capability: str, payload: dict[str, Any]) -> Any:
+        if capability in ("inline", "mt", "fetch", "assets"):
+            self.guard_panel(payload)
+        result = await self.dispatch_capability(module_id, capability, payload)
+        if capability in ("inline", "mt", "fetch", "assets") and kernel_private(result):
+            raise PermissionError("Private kernel channel")
+        return result
+
+    async def dispatch_capability(self, module_id: str, capability: str, payload: dict[str, Any]) -> Any:
         if capability not in KNOWN:
             raise PermissionError(f"unknown capability: {capability}")
         meta = PROVIDERS[capability]
@@ -778,6 +791,13 @@ class CapabilityHost:
         method = method.strip()
         lowered = method.lower()
         canonical = normalize_method(lowered).lower()
+        self.guard_panel(payload)
+        panel = getattr(self.runtime, "kernel_panel", None)
+        if panel is not None and panel.request is not None and canonical in (
+            "messages.deletemessages", "messages.getbotcallbackanswer", "messages.setbotcallbackanswer",
+            "messages.forwardmessages", "messages.sendvote", "messages.report",
+        ):
+            raise PermissionError("Private kernel channel")
         if "." not in canonical:
             raise PermissionError("mt capability requires a namespaced RPC method")
         if canonical.startswith(("auth.", "phone.") + MT_BLOCKED_PREFIXES) or canonical in MT_BLOCKED:
@@ -829,6 +849,7 @@ class CapabilityHost:
                     continue
                 kwargs = dict(kwargs, **{key: await _resolve_mt_peer_arg(app, kwargs[key])})
         kwargs = await _resolve_nested_peers(app, kwargs)
+        self.guard_panel(kwargs)
         if not (self.runtime._is_kernel_module(module_id) or module_id in ("system", "kernel", "loader")):
             forum_ids = self._get_forum_group_ids()
             if self._is_forum_target(payload, forum_ids) or self._is_forum_target(raw_kwargs, forum_ids) or self._is_forum_target(kwargs, forum_ids):
@@ -886,7 +907,10 @@ class CapabilityHost:
         with module_scope(module_id):
             request = getattr(app, rpcname(method))(**kwargs)
             result = await request if timeout is None else await asyncio.wait_for(request, float(timeout))
-        return scrub_blocked_peers(_result_body(result))
+        body = _result_body(result)
+        if kernel_private(body):
+            raise PermissionError("Private kernel channel")
+        return scrub_blocked_peers(body)
 
     def _audit_mt(self, module_id: str, method: str, payload: dict[str, Any]) -> None:
         observatory = getattr(self.runtime, "observatory", None)
@@ -1405,7 +1429,7 @@ class CapabilityHost:
         if len(sources) != 1 or not isinstance(sources[0], str):
             raise PermissionError("modules load requires exactly one source")
         value = sources[0]
-        if not (value.startswith("https://") or "\n" in value or value.lstrip().startswith("HOTARU")):
+        if not (value.startswith("https://") or "\n" in value or value.lstrip().startswith(("HOTARU", "{"))):
             raise PermissionError("modules load requires an https url or module source text")
         loaded, action = await runtime.load_module(value, caller_id=caller_id)
         module_id = loaded.manifest.module_id

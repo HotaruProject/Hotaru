@@ -10,6 +10,7 @@ from relay.denylist import is_blocked_peer, is_readonly_peer
 from relay.firewall import module_scope
 from typing import Any, Protocol, cast
 
+from .kernel_panel import KernelPanel
 from .commands import CommandInvocation, CommandParser
 from .registry import CommandRegistry, CommandSpec
 from .inline_registry import InlineRegistry
@@ -54,19 +55,26 @@ class Kernel:
         self._running: dict[tuple[int | str | None, int], asyncio.Task[Any]] = {}
         self.suspended = False
         self.provenance: Any = None
+        self.panel: KernelPanel | None = None
 
     def attach(self, app: Any) -> None:
         app.on_edit(self._on_edit)
         app.on_msg(self._on_msg)
 
     async def _on_edit(self, message: Any) -> object | None:
+        if self.panel and await self.panel.intercept(message, edit=True):
+            return None
         return await self.dispatch(message, source="edit")
 
     async def _on_msg(self, message: Any) -> object | None:
+        if self.panel and await self.panel.intercept(message):
+            return None
         await self.dispatch_watchers(message)
         return await self.dispatch(message, source="new")
 
     async def dispatch_watchers(self, message: Any) -> None:
+        if self.panel and self.panel.hidden(message):
+            return None
         if self.provenance is not None and await self.provenance.generated(message):
             return
         if self._is_blocked_peer(message) or self._is_secret_peer(message):
@@ -138,6 +146,8 @@ class Kernel:
         return spec.name if spec is not None else None
 
     async def dispatch(self, message: Any, *, source: str) -> object | None:
+        if self.panel and self.panel.hidden(message):
+            return None
         if self.provenance is not None and await self.provenance.generated(message):
             return None
         if self._is_blocked_peer(message) or self._is_secret_peer(message):

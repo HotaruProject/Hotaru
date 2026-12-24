@@ -1,0 +1,6 @@
+{
+  "id": "queue",
+  "version": "1.0.0",
+  "kernel_api": 1,
+  "wasm": "AGFzbQEAAAABBwFgAn9/AX4DAgEABQMBAAEHFQIGbWVtb3J5AgAIc2NoZWR1bGUAAAoGAQQAQggLCw4BAEEACwhwZXJfY2hhdA=="
+}
