@@ -1,8 +1,0 @@
-{
-  "format": "lab.flow@1",
-  "id": "welcome",
-  "version": "1.0.0",
-  "on": {
-    "hello": [{"say": "Hello from Flow!"}]
-  }
-}

@@ -1,6 +1,0 @@
-{
-  "format": "hotaru.pack@1",
-  "kernel_api": 1,
-  "manifest": {"id": "echo", "version": "1.0.0", "capabilities": [], "commands": ["echo"]},
-  "body": "async def command_echo(ctx, invocation):\n    await ctx.respond(invocation.raw_args or 'Echo', parse_mode=None)"
-}

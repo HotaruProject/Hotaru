@@ -270,10 +270,17 @@ class Graph:
         return path, order
 
 
-def builtins() -> dict[str, Package]:
+def bundled(name: str) -> Package:
+    check(name in (*BUILTINS, "compat"), "Unknown bundled kernel")
     root = Path(__file__).resolve().parent
-    folder = root / "cores" if (root / "cores").is_dir() else root.parent / "cores"
-    return {name: Package.parse((folder / name / (name + ".hkernel")).read_bytes()) for name in BUILTINS}
+    folder = root / "kernels" if (root / "kernels").is_dir() else root.parent / "kernels"
+    package = Package.parse((folder / name / (name + ".hkernel")).read_bytes())
+    check(package.name == name, "Bundled kernel ID mismatch")
+    return package
+
+
+def builtins() -> dict[str, Package]:
+    return {name: bundled(name) for name in BUILTINS}
 
 
 class Microkernel:
@@ -281,7 +288,7 @@ class Microkernel:
         from .kernel_events import EventBus
         self.events = EventBus(self)
         self.runtime = runtime
-        self.path = home / "cores" / "installed.json"
+        self.path = home / "kernels" / "installed.json"
         self.graph = Graph(builtins(), "photo")
         self.previous: dict[str, bytes] = {}
         self.generation = 0
@@ -293,14 +300,17 @@ class Microkernel:
         self.ready.set()
         self.queues: dict[tuple[str, str, object], tuple[asyncio.Lock, int]] = {}
         self.fault = ""
-        if self.path.exists():
+        legacy = home / "cores" / "installed.json"
+        source = self.path if self.path.exists() else legacy
+        if source.exists():
             try:
-                data = document(self.path.read_bytes(), 8 << 20)
+                check(source.stat().st_size <= 8 << 20, "Storage limit")
+                data = document(source.read_bytes(), 8 << 20)
                 packages = dict(self.graph.packages)
                 stored = mapping(data["packages"], "packages")
                 check(len(stored) <= 24, "Too many packages")
-                for name, source in stored.items():
-                    pkg = Package.parse(source.encode(), compile_program=True)
+                for name, content in stored.items():
+                    pkg = Package.parse(content.encode(), compile_program=True)
                     check(name == pkg.name and name not in BUILTINS, "Invalid installed package")
                     packages[name] = pkg
                 graph = Graph(packages, token(data["root"]))
@@ -313,6 +323,19 @@ class Microkernel:
             except Exception:
                 self.fault = "Recovery · Photo"
                 log.error("Invalid kernel store. Using Photo.")
+            else:
+                if source == legacy:
+                    try:
+                        self.save(graph, previous)
+                    except (OSError, ValueError):
+                        self.fault = "Kernel migration pending"
+                        log.warning("Using previous kernel storage until migration succeeds.")
+                    else:
+                        try:
+                            legacy.unlink()
+                            legacy.parent.rmdir()
+                        except OSError:
+                            pass
 
     def plan(self, action: str, name: str, raw: bytes = b"", *, compile_program: bool = False) -> Graph:
         packages = dict(self.graph.packages)

@@ -22,7 +22,9 @@ RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock ./
 
-RUN uv pip install --system "goygram==0.8.32" "psutil>=6.1.0" "packaging>=24.2" "hatchling>=1.25" "hatch-vcs>=0.4"
+RUN uv export --locked --no-dev --no-emit-project -o /tmp/requirements.txt \
+    && uv pip install --system -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 
 COPY . .
 

@@ -12,6 +12,9 @@ backups
 runtime.db
 *.log
 .tests
+tests
+examples
+kernels/installed.json
 
 .env
 **/.env

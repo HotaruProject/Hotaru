@@ -31,4 +31,7 @@ packages = ["hotaru", "relay", "singularity"]
 [tool.hatch.build.targets.wheel.force-include]
 "constellations" = "hotaru/constellations"
 "lexicon" = "hotaru/lexicon"
-"cores" = "hotaru/cores"
+"kernels/photo" = "hotaru/kernels/photo"
+"kernels/xray" = "hotaru/kernels/xray"
+"kernels/router" = "hotaru/kernels/router"
+"kernels/compat" = "hotaru/kernels/compat"

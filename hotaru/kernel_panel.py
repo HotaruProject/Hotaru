@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from goygram.sugar import extract_sent_message
 from relay.firewall import trusted_scope
-from .microkernel import BUILTINS, CONTROL, LIMIT, Microkernel, Package, check
+from .microkernel import BUILTINS, CONTROL, LIMIT, Microkernel, Package, bundled, check
 from .modules import ModuleStager, fetch_url_content
 
 MARKER = "HOTARU · KERNEL"
@@ -182,6 +182,8 @@ class KernelPanel:
                 rows.append([button(("● " if key == graph.root else "") + key + "   ·   " + graph.packages[key].version, "show", key)])
             if pages > 1:
                 rows.append([button("‹", "show", index=(page - 1) % pages), button(f"{page + 1} / {pages}   ›", "show", index=(page + 1) % pages)])
+            if "loader" not in graph.adapters and "compat" not in graph.packages:
+                rows.append([button(self.tr("Подключить Hikka / Heroku", "Enable Hikka / Heroku"), "install", "compat")])
             if graph.root != "photo":
                 rows.append([button(self.tr("Вернуться к Photo", "Return to Photo"), "use", "photo")])
         rows.append([button(self.tr("Закрыть", "Close"), "close")])
@@ -231,7 +233,9 @@ class KernelPanel:
                         await menu.bot.send_doc(menu.owner, pkg.raw, file_name=name + ".hkernel", caption=MARKER)
                         self.menu = menu
                         return
-                    if action != "close":
+                    if action == "install":
+                        await self.begin(action, bundled(name))
+                    elif action != "close":
                         pkg = Package.parse(self.core.previous[name]) if action == "rollback" else self.core.graph.packages[name]
                         await self.begin(action, pkg)
                     text = self.tr("Закрыто", "Closed") if action == "close" else self.tr("Проверь запрос ниже", "Review the request below")
@@ -250,6 +254,10 @@ class KernelPanel:
         if cmd == "kernel" and not arg:
             async with self.lock:
                 await self.show()
+            return
+        if cmd == "kernel" and arg == "install compat":
+            check("compat" not in graph.packages, self.tr("Ядро уже установлено", "Kernel already installed"))
+            await self.open("install", bundled("compat"))
             return
         if cmd == "kernel" and arg.startswith("rollback "):
             key = arg.split(maxsplit=1)[1]
