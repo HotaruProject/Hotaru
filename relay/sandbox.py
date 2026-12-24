@@ -1447,8 +1447,15 @@ def main():
             sys.path.append(cfg["deps_root"])
         ns = {"__name__": cfg["module_id"]}
     try:
-        code = compile(cfg["source"], cfg.get("module_id", "sandbox"), "exec", flags=__future__.annotations.compiler_flag, dont_inherit=True)
-        exec(code, ns, ns)
+        if cfg.get("sdk"):
+            root = Path(cfg["deps_root"])
+            sys.dont_write_bytecode = True
+            sys.path.extend(str(root / part) for part in ("api", "src", "lib", "."))
+            from hotaru_sdk import _boot
+            ns.update(_boot(cfg["sdk"]["entrypoint"], str(root), cfg["sdk"]["manifest"]))
+        else:
+            code = compile(cfg["source"], cfg.get("module_id", "sandbox"), "exec", flags=__future__.annotations.compiler_flag, dont_inherit=True)
+            exec(code, ns, ns)
         if functions and not all(callable(ns.get(fn)) for fn in functions):
             raise ValueError("Missing kernel function")
         for name, definition in ns.get("HOTARU", {}).get("template_fields", {}).items():
@@ -1660,7 +1667,7 @@ def main():
         except Exception:
             pass
 
-    with ThreadPoolExecutor() as pool:
+    with ThreadPoolExecutor(max_workers=(cfg.get("sdk") or {}).get("concurrency")) as pool:
         while True:
             line = sys.stdin.readline()
             if not line:
@@ -1894,6 +1901,7 @@ class ModuleSandbox:
         self._activity: dict[str, float] = {}
         self._module_defs: dict[str, tuple[str, list[str]]] = {}
         self._module_deps: dict[str, str] = {}
+        self._sdk: dict[str, Any] = {}
         self._module_requires: dict[str, Sequence[str]] = {}
         self._ensure_locks: dict[str, asyncio.Lock] = {}
         self._respond_sources: dict[Any, Any] = {}
@@ -2111,6 +2119,7 @@ class ModuleSandbox:
         workspace = self.workspace(module_id, namespaces=namespaces)
         hello: dict[str, Any] = {
             "kernel_functions": self.kernel_functions,
+            "sdk": self._sdk[module_id].info if module_id in self._sdk else None,
             "module_id": module_id,
             "source": source,
             "commands": commands,
@@ -2158,7 +2167,7 @@ class ModuleSandbox:
                 **cli_config,
             }
             cwd = str(workspace)
-        if self.kernel_functions:
+        if self.kernel_functions or module_id in self._sdk:
             env.pop("PYTHONPATH", None)
             env.pop("GH_CONFIG_DIR", None)
             env.pop("GIT_CONFIG_GLOBAL", None)
@@ -2173,7 +2182,7 @@ class ModuleSandbox:
             preexec_fn=self._make_preexec(namespaces, deps, str(workspace)),
         )
         assert process.stdin is not None and process.stdout is not None
-        watchdog = threading.Timer(self.spawn_timeout, process.kill) if self.kernel_functions else None
+        watchdog = threading.Timer(self.spawn_timeout, process.kill) if self.kernel_functions or module_id in self._sdk else None
         if watchdog:
             watchdog.start()
         try:
@@ -2232,6 +2241,11 @@ class ModuleSandbox:
     def deps_root(self) -> Path:
         base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
         return Path(base) / "hotaru" / "module-deps"
+
+    async def prepare_sdk(self, module_id: str, bundle: Any) -> None:
+        path = await asyncio.to_thread(bundle.prepare)
+        self._module_deps[module_id] = path
+        self._sdk[module_id] = bundle
 
     async def start_kernel(self, key: str, source: str, path: str) -> None:
         if not self.kernel_functions:
@@ -2304,6 +2318,9 @@ class ModuleSandbox:
         })
         payload.setdefault("language", context.i18n.language)
         payload["from_id"] = getattr(source, "from_id", None)
+        if module_id in self._sdk:
+            owner = getattr(getattr(self.runtime, "kernel", None), "owner_id", None)
+            payload["sdk_owner"] = bool(owner and payload["from_id"] == owner)
         payload["out"] = bool(getattr(source, "out", False))
         payload["prefix"] = self.runtime.config.prefix
         payload["memory"] = getattr(self.runtime, "get_memory_usage", lambda: 0)()
@@ -2390,7 +2407,7 @@ class ModuleSandbox:
                     await self.ensure_module_deps(module_id, source, requires)
                 loop = asyncio.get_running_loop()
                 spawn = loop.run_in_executor(None, lambda: self._spawn_worker(module_id, source, commands))
-                if self.kernel_functions:
+                if self.kernel_functions or module_id in self._sdk:
                     try:
                         await asyncio.shield(spawn)
                     except asyncio.CancelledError:
@@ -2962,6 +2979,7 @@ class ModuleSandbox:
         core = getattr(self.runtime, "microkernel", None)
         if core is not None and not self.kernel_functions:
             core.events.forget(module_id)
+        self._sdk.pop(module_id, None)
         self._module_defs.pop(module_id, None)
         self._module_deps.pop(module_id, None)
         self._module_requires.pop(module_id, None)

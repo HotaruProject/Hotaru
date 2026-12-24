@@ -1,0 +1,15 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hotaru-sdk"
+version = "1.0.0"
+requires-python = ">=3.13"
+dependencies = ["packaging>=24.2", "zstandard>=0.23", "tomli-w>=1.1", "uv>=0.8", "PyNaCl>=1.5"]
+
+[project.scripts]
+hotaru-sdk = "hotaru_sdk.cli:main"
+
+[tool.hatch.build.targets.wheel.force-include]
+"../hotaru_sdk" = "hotaru_sdk"
