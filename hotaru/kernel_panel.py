@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from goygram.sugar import extract_sent_message
 from relay.firewall import trusted_scope
-from .microkernel import BUILTINS, CONTROL, LIMIT, Microkernel, Package, bundled, check
+from .microkernel import BUILTINS, CONTROL, LIMIT, STORE_LIMIT, Microkernel, Package, Profile, bundled, check
 from .modules import ModuleStager, fetch_url_content
 
 MARKER = "HOTARU · KERNEL"
@@ -36,7 +36,7 @@ class Request:
     message: int
     generation: int
     action: str
-    package: Package
+    package: Package | Profile
     title: str
     start: float
     nonce: str
@@ -115,20 +115,33 @@ class KernelPanel:
             self.busy = False
         return True
 
-    async def source(self, message: Any, arg: str) -> bytes:
+    async def source(self, message: Any, arg: str, *, profile: bool = False) -> bytes:
+        limit = STORE_LIMIT if profile else LIMIT
+        hint = ".hkprofile · 8 MiB" if profile else ".hkernel · 192 KiB"
         if arg:
-            check(arg.startswith("https://"), "HTTPS / .hkernel")
-            return await asyncio.to_thread(fetch_url_content, ModuleStager.normalize_url(arg), max_bytes=LIMIT)
+            check(arg.startswith("https://"), "HTTPS / " + hint)
+            return await asyncio.to_thread(fetch_url_content, ModuleStager.normalize_url(arg), max_bytes=limit)
         original = await message.get_reply() if getattr(message, "get_reply", None) else None
         source = original or message
         media: dict[str, Any] = source.get("document") or source.get("media") or {}
         doc = media.get("document", media)
-        check(0 < int(doc.get("size", doc.get("file_size", 0))) <= LIMIT, ".hkernel · 192 KiB")
+        check(0 < int(doc.get("size", doc.get("file_size", 0))) <= limit, hint)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "package.hkernel"
             await self.runtime._download_module_message(source, path)
-            check(path.stat().st_size <= LIMIT, "192 KiB")
+            check(path.stat().st_size <= limit, hint)
             return path.read_bytes()
+
+    async def export_profile(self) -> None:
+        owner = self.owner()
+        bot = self.runtime.inline.bot_app
+        check(owner and bot and not self.closed, "Panel unavailable")
+        prefix = html.escape(self.runtime.kernel.parser.prefix)
+        caption = MARKER + "\n" + self.tr(
+            f"Ядра и активное дерево. Для переноса ответь на файл командой {prefix}kernel import",
+            f"Kernels and active tree. To transfer, reply to the file with {prefix}kernel import",
+        )
+        await bot.send_doc(owner, Profile.export(self.core.graph), file_name="hotaru.hkprofile", caption=caption)
 
     async def show(self, selected: str = "", page: int = 0, menu: Menu | None = None) -> None:
         owner = self.owner()
@@ -182,6 +195,7 @@ class KernelPanel:
                 rows.append([button(("● " if key == graph.root else "") + key + "   ·   " + graph.packages[key].version, "show", key)])
             if pages > 1:
                 rows.append([button("‹", "show", index=(page - 1) % pages), button(f"{page + 1} / {pages}   ›", "show", index=(page + 1) % pages)])
+            rows.append([button(self.tr("Скачать профиль ядер", "Export kernel profile"), "profile")])
             if "loader" not in graph.adapters and "compat" not in graph.packages:
                 rows.append([button(self.tr("Подключить Hikka / Heroku", "Enable Hikka / Heroku"), "install", "compat")])
             if graph.root != "photo":
@@ -228,6 +242,10 @@ class KernelPanel:
                     if action == "show":
                         await self.show(name, page, menu)
                         return
+                    if action == "profile":
+                        await self.export_profile()
+                        self.menu = menu
+                        return
                     if action == "export":
                         pkg = self.core.graph.packages[name]
                         await menu.bot.send_doc(menu.owner, pkg.raw, file_name=name + ".hkernel", caption=MARKER)
@@ -254,6 +272,25 @@ class KernelPanel:
         if cmd == "kernel" and not arg:
             async with self.lock:
                 await self.show()
+            return
+        if cmd == "kernel" and arg == "export":
+            await self.export_profile()
+            return
+        if cmd == "kernel" and arg == "import":
+            raw = await self.source(message, "", profile=True)
+            profile = await asyncio.to_thread(Profile.parse, raw)
+            await self.open("import", profile)
+            return
+        if cmd == "kernel" and (arg == "check" or arg.startswith("check ")):
+            package = Package.parse(await self.source(message, arg[5:].strip()))
+            plan = self.core.plan("install", package.name, package.raw)
+            affected = self.core.validate_modules(plan)
+            self.core.encode(plan, self.core.revisions(plan))
+            title = self.tr("Манифест и зависимости проверены. Установка не выполнялась.", "Manifest and dependencies checked. Nothing installed.")
+            detail = self.describe(package)
+            if affected:
+                detail += "\n" + self.tr("Затронутые модули", "Affected modules") + "   " + html.escape(", ".join(affected)[:240])
+            await bot.send_msg(owner, f"<b>{MARKER}</b>\n\n{title}\n{detail}", noforwards=True, parse_mode="HTML")
             return
         if cmd == "kernel" and arg == "install compat":
             check("compat" not in graph.packages, self.tr("Ядро уже установлено", "Kernel already installed"))
@@ -289,34 +326,53 @@ class KernelPanel:
             action = {"kernel": "use", "ulk": "remove", "rlk": "reload"}[cmd]
         await self.open(action, pkg)
 
-    async def open(self, action: str, pkg: Package) -> None:
-        async with self.lock:
-            await self.begin(action, pkg)
-
-    async def begin(self, action: str, pkg: Package) -> None:
-        check(not self.closed and self.request is None and not self.core.changing, self.tr("Уже есть запрос", "Request pending"))
-        owner = self.owner()
-        bot = self.runtime.inline.bot_app
-        check(owner and bot, "Bot unavailable")
-        generation = self.core.generation
-        plan = self.core.plan(action, pkg.name, pkg.raw)
-        for active in self.runtime.modules.items():
-            plan.bind(active.loaded.manifest.extensions)
-        label = {
-            "install": self.tr("Установить и включить", "Install and activate"),
-            "use": self.tr("Переключить", "Switch"),
-            "remove": self.tr("Выгрузить и удалить", "Unload and remove"),
-            "rollback": self.tr("Вернуть предыдущую версию", "Restore previous version"),
-            "reload": self.tr("Перезагрузить", "Reload"),
-        }[action]
-        title = f"<b>{MARKER}</b>\n\n<b>{label}</b>\n<code>{pkg.name}</code>   v{pkg.version}   ·   API 1\n"
-        title += f"\n{self.tr('Активное ядро', 'Active kernel')}   {self.core.graph.root} → {plan.root}"
+    def describe(self, pkg: Package | Profile) -> str:
+        if isinstance(pkg, Profile):
+            lines = [f"SHA-256 <code>{pkg.digest}</code>"]
+            lines.append(self.tr("Другие установленные ядра сохранятся.", "Other installed kernels will be kept."))
+            for key, entry in pkg.members.items():
+                old = self.core.graph.packages.get(key)
+                marker = "+" if old is None else "=" if old.raw == entry.raw else "↻"
+                version = f"{old.version} → {entry.version}" if old and old.raw != entry.raw else entry.version
+                kind = "WASM" if "wasm" in entry.data else "JSON"
+                lines.append(f"{marker} <code>{key}</code>   {version}   ·   {kind}")
+            if pkg.members:
+                lines.append(self.tr("+ новое   ↻ замена   = без изменений", "+ new   ↻ replace   = unchanged"))
+            return "\n".join(lines)
+        title = f"<code>{pkg.name}</code>   v{pkg.version}   ·   API 1"
         title += "\n" + ("WebAssembly" if "wasm" in pkg.data else "JSON") + f"   ·   SHA-256 <code>{pkg.digest}</code>"
         for key, ru, en in (("children", "Дочерние ядра", "Children"), ("provides", "Службы", "Services"), ("formats", "Форматы", "Formats"), ("adapters", "Адаптеры", "Adapters")):
             if pkg.data.get(key):
                 names = ", ".join(pkg.data[key])
                 check(len(names) <= 900, "Panel limit")
                 title += f"\n{self.tr(ru, en)}   {html.escape(names)}"
+        return title
+
+    async def open(self, action: str, pkg: Package | Profile) -> None:
+        async with self.lock:
+            await self.begin(action, pkg)
+
+    async def begin(self, action: str, pkg: Package | Profile) -> None:
+        check(not self.closed and self.request is None and not self.core.changing, self.tr("Уже есть запрос", "Request pending"))
+        owner = self.owner()
+        bot = self.runtime.inline.bot_app
+        check(owner and bot, "Bot unavailable")
+        generation = self.core.generation
+        plan = self.core.plan(action, pkg.name, pkg.raw)
+        affected = self.core.validate_modules(plan)
+        self.core.encode(plan, self.core.revisions(plan))
+        label = {
+            "import": self.tr("Импортировать профиль", "Import profile"),
+            "install": self.tr("Установить и включить", "Install and activate"),
+            "use": self.tr("Переключить", "Switch"),
+            "remove": self.tr("Выгрузить и удалить", "Unload and remove"),
+            "rollback": self.tr("Вернуть предыдущую версию", "Restore previous version"),
+            "reload": self.tr("Перезагрузить", "Reload"),
+        }[action]
+        title = f"<b>{MARKER}</b>\n\n<b>{label}</b>\n{self.describe(pkg)}"
+        title += f"\n{self.tr('Активное ядро', 'Active kernel')}   {self.core.graph.root} → {plan.root}"
+        if affected:
+            title += "\n" + self.tr("Затронутые модули", "Affected modules") + "   " + html.escape(", ".join(affected)[:240])
         if action == "install" and pkg.name in self.core.graph.packages:
             title += "\n" + self.tr("Заменит установленную версию", "Replaces the installed version")
         if action == "remove" and pkg.name in self.core.previous:
@@ -324,6 +380,7 @@ class KernelPanel:
         if any(self.core.events.queues.values()):
             title += "\n" + self.tr("Непрочитанные события будут удалены.", "Unread module events will be discarded.")
         title += "\n\n" + self.tr("Проверь пакет и источник. Подтверждение действует две минуты.", "Check the package and source. Approval expires in two minutes.")
+        check(len(title) <= 4096, "Panel limit")
         nonce = secrets.token_urlsafe(18)
         sent = await bot.send_msg(owner, title, kbd=self.buttons(nonce, action, WAIT), parse_mode="HTML", noforwards=True)
         body = extract_sent_message(sent) or {}
@@ -422,6 +479,8 @@ class KernelPanel:
                     with trusted_scope():
                         await self.core.switch(req.generation, req.action, req.package.name, req.package.raw)
                     status = self.tr("Готово", "Done") + " · " + self.core.graph.root
+                except asyncio.TimeoutError:
+                    status = self.tr("Не все задачи успели завершиться. Повтори позже.", "Tasks are still running. Try again later.")
                 except Exception:
                     status = self.tr("Не применено. Текущее ядро сохранено.", "Change failed. Current kernel retained.")
             with contextlib.suppress(Exception):

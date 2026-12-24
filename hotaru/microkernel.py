@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 LIMIT = 196608
+STORE_LIMIT = 8 << 20
+PROFILE_FORMAT = "hotaru.kernels@1"
 ID = r"[a-z][a-z0-9_]{0,47}"
 SERVICE = ID + r"(?:\." + ID + r"){1,3}"
 VERSION = r"(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}"
@@ -283,6 +285,49 @@ def builtins() -> dict[str, Package]:
     return {name: bundled(name) for name in BUILTINS}
 
 
+def unpack(raw: object, *, compile_program: bool) -> dict[str, Package]:
+    items = mapping(raw, "packages")
+    check(len(items) <= 24, "Too many packages")
+    result: dict[str, Package] = {}
+    for name, content in items.items():
+        if not isinstance(content, str) or name in BUILTINS:
+            raise ValueError("Invalid kernel package")
+        pkg = Package.parse(content.encode(), compile_program=compile_program)
+        check(name == pkg.name, "Kernel ID mismatch")
+        result[name] = pkg
+    return result
+
+
+def sources(graph: Graph) -> dict[str, str]:
+    return {name: pkg.raw.decode() for name, pkg in graph.packages.items() if name not in BUILTINS}
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    raw: bytes
+    members: dict[str, Package]
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(self.raw).hexdigest()
+
+    @classmethod
+    def parse(cls, raw: bytes, *, compile_program: bool = False) -> Profile:
+        obj = mapping(document(raw, STORE_LIMIT), "profile", "format root packages")
+        check(obj.get("format") == PROFILE_FORMAT, "Expected hotaru.kernels@1")
+        members = unpack(obj.get("packages"), compile_program=compile_program)
+        root = token(obj.get("root"))
+        Graph({**builtins(), **members}, root)
+        return cls(root, raw, members)
+
+    @staticmethod
+    def export(graph: Graph) -> bytes:
+        raw = json.dumps({"format": PROFILE_FORMAT, "root": graph.root, "packages": sources(graph)}, ensure_ascii=False, separators=(",", ":")).encode()
+        check(len(raw) <= STORE_LIMIT, "Profile too large")
+        return raw
+
+
 class Microkernel:
     def __init__(self, runtime: Any, home: Path) -> None:
         from .kernel_events import EventBus
@@ -304,15 +349,11 @@ class Microkernel:
         source = self.path if self.path.exists() else legacy
         if source.exists():
             try:
-                check(source.stat().st_size <= 8 << 20, "Storage limit")
-                data = document(source.read_bytes(), 8 << 20)
+                check(source.stat().st_size <= STORE_LIMIT, "Storage limit")
+                data = document(source.read_bytes(), STORE_LIMIT)
                 packages = dict(self.graph.packages)
-                stored = mapping(data["packages"], "packages")
-                check(len(stored) <= 24, "Too many packages")
-                for name, content in stored.items():
-                    pkg = Package.parse(content.encode(), compile_program=True)
-                    check(name == pkg.name and name not in BUILTINS, "Invalid installed package")
-                    packages[name] = pkg
+                stored = unpack(data["packages"], compile_program=True)
+                packages.update(stored)
                 graph = Graph(packages, token(data["root"]))
                 previous: dict[str, bytes] = {}
                 for key, content in mapping(data.get("previous", {}), "previous").items():
@@ -353,8 +394,16 @@ class Microkernel:
             check(len(packages) <= 24 + len(BUILTINS), "Too many packages")
             if action == "install":
                 root = name
+        elif action == "import":
+            profile = Profile.parse(raw, compile_program=compile_program)
+            check(name == profile.name, "Profile changed")
+            packages.update(profile.members)
+            check(len(packages) <= 24 + len(BUILTINS), "Too many packages")
+            root = name
         elif action == "remove":
             check(name not in BUILTINS and name in packages, "Cannot remove kernel")
+            parents = [key for key, entry in packages.items() if name in entry.children]
+            check(not parents, f"{name} ← {', '.join(parents)}")
             del packages[name]
             if root == name:
                 root = "photo"
@@ -364,10 +413,36 @@ class Microkernel:
             raise ValueError("Invalid action")
         return Graph(packages, root)
 
+    def revisions(self, graph: Graph) -> dict[str, bytes]:
+        previous = {k: data for k, data in self.previous.items() if k in graph.packages}
+        for key, package in graph.packages.items():
+            old = self.graph.packages.get(key)
+            if old and key not in BUILTINS and old.raw != package.raw:
+                previous[key] = old.raw
+        return previous
+
+    def validate_modules(self, graph: Graph) -> list[str]:
+        affected: list[str] = []
+        for active in self.runtime.modules.items():
+            manifest = active.loaded.manifest
+            module_id = str(manifest.module_id)
+            try:
+                after = graph.bind(manifest.extensions)
+            except ValueError as exc:
+                raise ValueError(f"{module_id} · {exc}") from exc
+            before = self.graph.bind(manifest.extensions)
+            if before != after or any(self.graph.services[k][0].raw != graph.services[k][0].raw for k in before):
+                affected.append(module_id)
+        return affected
+
+    @staticmethod
+    def encode(graph: Graph, previous: dict[str, bytes]) -> bytes:
+        raw = json.dumps({"root": graph.root, "packages": sources(graph), "previous": {key: data.decode() for key, data in previous.items()}}, ensure_ascii=False, separators=(",", ":")).encode()
+        check(len(raw) <= STORE_LIMIT, "Storage limit")
+        return raw
+
     def save(self, graph: Graph, previous: dict[str, bytes]) -> None:
-        stored = {k: pkg.raw.decode("utf-8") for k, pkg in graph.packages.items() if k not in BUILTINS}
-        raw = json.dumps({"root": graph.root, "packages": stored, "previous": {key: data.decode() for key, data in previous.items()}}, ensure_ascii=False).encode()
-        check(len(raw) <= 8 << 20, "Storage limit")
+        raw = self.encode(graph, previous)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, path = tempfile.mkstemp(dir=self.path.parent)
         try:
@@ -384,22 +459,17 @@ class Microkernel:
         self.changing = True
         try:
             graph = await asyncio.to_thread(self.plan, action, name, raw, compile_program=True)
-            for key in dict.fromkeys([k for _, k in graph.tree] + ([name] if action != "remove" else [])):
-                pkg = graph.packages[key]
-                if pkg.program:
+            selected = {k for _, k in graph.tree}
+            for key, pkg in graph.packages.items():
+                if pkg.program and (key in selected or pkg is not self.graph.packages.get(key)):
                     trial = Graph(graph.packages, key)
                     trial.route("probe", "command", "probe")
             check(generation == self.generation, "Stale request")
             self.ready.clear()
             await asyncio.wait_for(self.idle.wait(), 8)
-            for module in self.runtime.modules.items():
-                graph.bind(module.loaded.manifest.extensions)
+            self.validate_modules(graph)
             check(generation == self.generation, "Stale request")
-            previous = dict(self.previous)
-            if action == "remove":
-                previous.pop(name, None)
-            elif action in ("install", "rollback") and name in self.graph.packages and raw != self.graph.packages[name].raw:
-                previous[name] = self.graph.packages[name].raw
+            previous = self.revisions(graph)
             self.save(graph, previous)
             self.previous = previous
             self.events.queues.clear()
