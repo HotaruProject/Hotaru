@@ -23,7 +23,20 @@ def source_info(raw: object) -> tuple[str, str, str]:
     return fmt, suffix, text
 
 
-def convert(graph: Graph, source: str) -> str:
+async def convert_async(graph: Graph, source: str) -> str:
+    if is_document(source):
+        original = document(source.encode())
+        fmt = original.get("format")
+        if isinstance(fmt, str) and fmt in graph.formats:
+            provider, adapter = graph.formats[fmt]
+            decoder = adapter.get("decode", "")
+            if decoder.startswith("py:"):
+                result = await graph.workers[provider.name].call(decoder[3:], original)
+                return convert(graph, source, decoded=mapping(result, "decoded module"))
+    return convert(graph, source)
+
+
+def convert(graph: Graph, source: str, *, decoded: dict[str, Any] | None = None) -> str:
     if not is_document(source):
         check("loader" in graph.adapters, "Install the compat kernel to import loader.Module")
         return translate(source)
@@ -41,7 +54,9 @@ def convert(graph: Graph, source: str) -> str:
         raise ValueError(f"Missing format {fmt}")
     provider, adapter = graph.formats[fmt]
     data = original
-    if "decode" in adapter:
+    if decoded is not None:
+        data = decoded
+    elif "decode" in adapter:
         if not provider.program:
             raise ValueError("Adapter unavailable")
         data = document(provider.program.run(adapter["decode"], original).encode())

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import html
+import json
 import math
 import secrets
 import tempfile
@@ -13,7 +14,7 @@ from typing import Any, Callable
 
 from goygram.sugar import extract_sent_message
 from relay.firewall import trusted_scope
-from .microkernel import BUILTINS, CONTROL, LIMIT, STORE_LIMIT, Microkernel, Package, Profile, bundled, check
+from .microkernel import BUILTINS, CONTROL, EVENTS, LIMIT, STORE_LIMIT, Microkernel, Package, Profile, bundled, check
 from .modules import ModuleStager, fetch_url_content
 
 MARKER = "HOTARU · KERNEL"
@@ -166,7 +167,11 @@ class KernelPanel:
             if graph.root == selected:
                 lines.append(self.tr("Сейчас активно", "Currently active"))
             lines.append("SHA-256\n<code>" + pkg.digest + "</code>")
-            for field in ("order", "children", "provides", "formats", "adapters"):
+            lines.append(self.stats(selected))
+            if pkg.recipe:
+                lines.append(self.dependencies(pkg))
+                lines.append(f"<code>{prefix}kernel deps {selected}</code>")
+            for field in ("order", "balance", "children", "fallback", "provides", "formats", "adapters", "needs"):
                 value = pkg.data.get(field)
                 if value:
                     detail = value if isinstance(value, str) else ", ".join(value)
@@ -195,6 +200,7 @@ class KernelPanel:
                 rows.append([button(("● " if key == graph.root else "") + key + "   ·   " + graph.packages[key].version, "show", key)])
             if pages > 1:
                 rows.append([button("‹", "show", index=(page - 1) % pages), button(f"{page + 1} / {pages}   ›", "show", index=(page + 1) % pages)])
+            rows.append([button(self.tr("Статистика", "Statistics"), "stats"), button(self.tr("Библиотеки", "Libraries"), "deps")])
             rows.append([button(self.tr("Скачать профиль ядер", "Export kernel profile"), "profile")])
             if "loader" not in graph.adapters and "compat" not in graph.packages:
                 rows.append([button(self.tr("Подключить Hikka / Heroku", "Enable Hikka / Heroku"), "install", "compat")])
@@ -242,6 +248,10 @@ class KernelPanel:
                     if action == "show":
                         await self.show(name, page, menu)
                         return
+                    if action in ("stats", "deps"):
+                        await self.report(action)
+                        self.menu = menu
+                        return
                     if action == "profile":
                         await self.export_profile()
                         self.menu = menu
@@ -264,6 +274,56 @@ class KernelPanel:
             with contextlib.suppress(Exception):
                 await menu.bot.edit_msg(menu.owner, menu.message, MARKER + "\n" + text, kbd={"inline_keyboard": []}, parse_mode="HTML")
 
+    def stats(self, key: str) -> str:
+        stats = self.core.graph.dispatcher.lanes[key].stats()
+        active = self.tr("активно", "running")
+        waiting = self.tr("ждут", "waiting")
+        rejected = self.tr("отказов", "rejected")
+        recovery = self.tr("резерв", "fallbacks")
+        return (f"✓ {stats['done']}   × {stats['failed']}   ·   p95 {stats['p95_ms']} ms\n"
+                f"{active} {stats['running']}   ·   {waiting} {stats['waiting']}   ·   {rejected} {stats['rejected']}   ·   {recovery} {stats['fallbacks']}")
+
+    def dependencies(self, package: Package) -> str:
+        recipe = package.recipe
+        if not recipe:
+            return ""
+        specs = ", ".join(recipe.specs) or self.tr("стандартная библиотека", "standard library")
+        line = f"Python   ·   {recipe.timeout} ms\n<code>{html.escape(specs)}</code>"
+        if recipe.inferred:
+            line += "\n" + self.tr("Из импортов", "From imports") + "   " + html.escape(", ".join(recipe.inferred))
+        return line
+
+    async def report(self, kind: str, selected: str = "") -> None:
+        graph = self.core.graph
+        check(not selected or selected in graph.packages, "Unknown kernel")
+        heading = self.tr("Статистика", "Statistics") if kind == "stats" else self.tr("Библиотеки", "Libraries")
+        header = f"<b>{MARKER}</b>   ·   {heading}"
+        lines = [header]
+        for key, package in graph.packages.items():
+            if selected and key != selected:
+                continue
+            if kind == "stats":
+                detail = self.stats(key)
+            elif package.recipe:
+                worker = graph.workers[key]
+                detail = self.dependencies(package)
+                if worker.versions:
+                    versions = ", ".join(f"{name}=={version}" for name, version in sorted(worker.versions.items()))
+                    detail += "\n" + self.tr("Установлено", "Installed") + "   " + html.escape(versions[:800])
+                detail += f"\n{self.tr('Вызовы', 'Calls')} {worker.calls}   ·   {self.tr('Ошибки', 'Errors')} {worker.errors}"
+            else:
+                continue
+            lines.append(f"<b>{key}</b>   v{package.version}\n{detail}")
+        if len(lines) == 1:
+            lines.append(self.tr("Нет Python-зависимостей", "No Python dependencies"))
+        page = lines[0]
+        for line in lines[1:]:
+            if len(page) + len(line) > 3990:
+                await self.runtime.inline.bot_app.send_msg(self.owner(), page, parse_mode="HTML", noforwards=True)
+                page = header
+            page += "\n\n" + line
+        await self.runtime.inline.bot_app.send_msg(self.owner(), page, parse_mode="HTML", noforwards=True)
+
     async def command(self, message: Any, cmd: str, arg: str) -> None:
         bot = self.runtime.inline.bot_app
         owner = self.owner()
@@ -272,6 +332,10 @@ class KernelPanel:
         if cmd == "kernel" and not arg:
             async with self.lock:
                 await self.show()
+            return
+        if cmd == "kernel" and arg.partition(" ")[0] in ("stats", "deps"):
+            report, _, selected = arg.partition(" ")
+            await self.report(report, selected.strip())
             return
         if cmd == "kernel" and arg == "export":
             await self.export_profile()
@@ -286,7 +350,7 @@ class KernelPanel:
             plan = self.core.plan("install", package.name, package.raw)
             affected = self.core.validate_modules(plan)
             self.core.encode(plan, self.core.revisions(plan))
-            title = self.tr("Манифест и зависимости проверены. Установка не выполнялась.", "Manifest and dependencies checked. Nothing installed.")
+            title = self.tr("Манифест и связи проверены. Библиотеки не скачивались, код не запускался.", "Manifest and links checked. No downloads or code execution.")
             detail = self.describe(package)
             if affected:
                 detail += "\n" + self.tr("Затронутые модули", "Affected modules") + "   " + html.escape(", ".join(affected)[:240])
@@ -306,9 +370,11 @@ class KernelPanel:
             mid = parts[1]
             manifest = self.core.manifest(mid)
             command = parts[2] if len(parts) > 2 else next(iter(manifest.commands), "")
-            path, order = graph.trace(mid, "command", command, manifest.source_format)
+            event = parts[3] if len(parts) > 3 else "command"
+            check(event in EVENTS, "Unknown event")
             services = graph.bind(manifest.extensions)
-            text = f"{MARKER}\n{mid} · {command}\n" + " → ".join(path) + f" · {order}"
+            path, order = await graph.dispatcher.select(mid, event, command, manifest.source_format, getattr(message, "chat_id", None), services, advance=False)
+            text = f"{MARKER}\n{mid} · {command} · {event}\n" + " → ".join(path) + f" · {order}"
             if services:
                 text += "\n" + ", ".join(services)
             await bot.send_msg(owner, html.escape(text), noforwards=True, parse_mode="HTML")
@@ -335,12 +401,21 @@ class KernelPanel:
                 marker = "+" if old is None else "=" if old.raw == entry.raw else "↻"
                 version = f"{old.version} → {entry.version}" if old and old.raw != entry.raw else entry.version
                 kind = "WASM" if "wasm" in entry.data else "JSON"
+                if entry.recipe:
+                    kind = self.dependencies(entry) + (" + WASM" if "wasm" in entry.data else "")
                 lines.append(f"{marker} <code>{key}</code>   {version}   ·   {kind}")
             if pkg.members:
                 lines.append(self.tr("+ новое   ↻ замена   = без изменений", "+ new   ↻ replace   = unchanged"))
             return "\n".join(lines)
         title = f"<code>{pkg.name}</code>   v{pkg.version}   ·   API 1"
-        title += "\n" + ("WebAssembly" if "wasm" in pkg.data else "JSON") + f"   ·   SHA-256 <code>{pkg.digest}</code>"
+        kind = "Python + WebAssembly" if pkg.recipe and "wasm" in pkg.data else "Python" if pkg.recipe else "WebAssembly" if "wasm" in pkg.data else "JSON"
+        title += f"\n{kind}   ·   SHA-256 <code>{pkg.digest}</code>"
+        if pkg.recipe:
+            title += "\n" + self.dependencies(pkg)
+            title += "\n" + self.tr("Функции", "Functions") + "   " + ", ".join(pkg.recipe.hooks)
+        for key in ("order", "balance", "fallback", "needs", "limits"):
+            if key in pkg.data:
+                title += f"\n{key}   " + html.escape(json.dumps(pkg.data[key], ensure_ascii=False).strip('"'))
         for key, ru, en in (("children", "Дочерние ядра", "Children"), ("provides", "Службы", "Services"), ("formats", "Форматы", "Formats"), ("adapters", "Адаптеры", "Adapters")):
             if pkg.data.get(key):
                 names = ", ".join(pkg.data[key])
@@ -380,7 +455,7 @@ class KernelPanel:
         if any(self.core.events.queues.values()):
             title += "\n" + self.tr("Непрочитанные события будут удалены.", "Unread module events will be discarded.")
         title += "\n\n" + self.tr("Проверь пакет и источник. Подтверждение действует две минуты.", "Check the package and source. Approval expires in two minutes.")
-        check(len(title) <= 4096, "Panel limit")
+        check(len(title) <= 4096, self.tr("Слишком много данных для подтверждения. Установи пакеты по одному.", "Too much information to confirm. Install packages separately."))
         nonce = secrets.token_urlsafe(18)
         sent = await bot.send_msg(owner, title, kbd=self.buttons(nonce, action, WAIT), parse_mode="HTML", noforwards=True)
         body = extract_sent_message(sent) or {}
@@ -476,11 +551,17 @@ class KernelPanel:
             status = self.tr("Отменено", "Cancelled") if cancel else self.tr("Время истекло", "Expired")
             if approved and self.bound(cb, req) and self.clock() - req.start < LIFETIME:
                 try:
+                    preparing = self.tr("Подготовка окружения и проверка пакетов…", "Preparing environment and checking packages…")
+                    with contextlib.suppress(Exception):
+                        await self.edit(req, f"<b>{MARKER}</b>\n\n{preparing}")
+                    check(self.bound(cb, req) and self.clock() - req.start < LIFETIME, "Expired")
                     with trusted_scope():
                         await self.core.switch(req.generation, req.action, req.package.name, req.package.raw)
                     status = self.tr("Готово", "Done") + " · " + self.core.graph.root
                 except asyncio.TimeoutError:
-                    status = self.tr("Не все задачи успели завершиться. Повтори позже.", "Tasks are still running. Try again later.")
+                    status = self.tr("Время ожидания истекло. Текущее ядро сохранено.", "Timed out. Current kernel retained.")
+                except ValueError as exc:
+                    status = self.tr("Не применено", "Change failed") + " · " + html.escape(str(exc)[:240])
                 except Exception:
                     status = self.tr("Не применено. Текущее ядро сохранено.", "Change failed. Current kernel retained.")
             with contextlib.suppress(Exception):

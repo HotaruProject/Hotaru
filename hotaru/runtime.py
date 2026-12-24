@@ -47,7 +47,7 @@ from .kernel import Kernel
 from .kernel_panel import KernelPanel, PREFIX as KERNEL_PREFIX, callback_data
 from .microkernel import CONTROL, Microkernel
 from .kernel_compat import foreign
-from .kernel_formats import convert, is_document
+from .kernel_formats import convert_async, is_document
 from .i18n import Lexicon, SUPPORTED_LANGUAGES, Translator
 from .modules import ModuleStager
 from .activation import ModuleManager
@@ -2148,7 +2148,7 @@ class Runtime:
                     if not is_document(source) and not source.lstrip().startswith("HOTARU") and "\n" not in source:
                         raise ValueError("Invalid module source")
                 if is_document(source) or ("\n" in source and not source.lstrip().startswith("HOTARU") and foreign(source)):
-                    source = convert(self.microkernel.graph, source)
+                    source = await convert_async(self.microkernel.graph, source)
             with tempfile.TemporaryDirectory(prefix=".hotaru-candidate-") as candidate_dir:
                 if isinstance(source, str) and source.startswith(("https://", "http://")):
                     candidate = self.stage_module_url(source, candidate_dir)
@@ -3555,6 +3555,8 @@ class Runtime:
                 sync("loop-guard", self._loop_guard.stop)
             if self.kernel_panel is not None:
                 await step("kernel-panel", self.kernel_panel.close())
+            if self.microkernel is not None:
+                sync("microkernel", self.microkernel.close)
             if self.inline is not None:
                 await step("inline", self.inline.stop(), 15.0)
             if self._forms is not None:

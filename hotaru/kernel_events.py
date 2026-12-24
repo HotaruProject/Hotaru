@@ -23,17 +23,26 @@ class EventBus:
         service = token(request.get("name"), SERVICE)
         event = token(request.get("event"))
         op = request.get("op")
-        check(op in ("emit", "receive"), "Invalid event operation")
+        check(op in ("emit", "receive", "peek", "ack"), "Invalid event operation")
         graph = self.core.graph
         manifest = self.core.manifest(module)
         check(service in graph.bind(manifest.extensions), "Service unavailable")
         need = manifest.extensions[service]
         schema = graph.services[service][1].get("events", {}).get(event)
         check(schema is not None, "Unknown event")
-        if op == "receive":
+        if op in ("receive", "peek", "ack"):
             check(event in need.get("subscribe", []), "Subscription unavailable")
             queue = self.queues.get((module, service, event))
-            return queue.popleft() if queue else None
+            if op == "ack":
+                ident = request.get("id")
+                if type(ident) is not int or not queue or queue[0]["id"] != ident:
+                    raise ValueError("Stale event acknowledgement")
+                queue.popleft()
+                return True
+            if not queue:
+                return None
+            entry = queue[0] if op == "peek" else queue.popleft()
+            return {**entry, "data": dict(entry["data"])}
         check(event in need.get("publish", []), "Publication unavailable")
         fields = mapping(request.get("data"), "data")
         check(set(fields) == set(schema) and not kernel_private(fields), "Invalid event payload")
@@ -70,10 +79,16 @@ class Extensions:
 
     async def call(self, name: str, method: str, value: str) -> str:
         core = self.runtime.microkernel
-        return core.graph.call(core.manifest(self.module).extensions, name, method, value)
+        return await core.graph.invoke(core.manifest(self.module).extensions, name, method, value)
 
     async def emit(self, name: str, event: str, data: dict[str, Any]) -> int:
         return await self.runtime.cap_host.call(self.module, "events", {"op": "emit", "name": name, "event": event, "data": data})
 
     async def receive(self, name: str, event: str) -> dict[str, Any] | None:
         return await self.runtime.cap_host.call(self.module, "events", {"op": "receive", "name": name, "event": event})
+
+    async def peek(self, name: str, event: str) -> dict[str, Any] | None:
+        return await self.runtime.cap_host.call(self.module, "events", {"op": "peek", "name": name, "event": event})
+
+    async def ack(self, name: str, event: str, ident: int) -> bool:
+        return await self.runtime.cap_host.call(self.module, "events", {"op": "ack", "name": name, "event": event, "id": ident})
