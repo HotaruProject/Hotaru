@@ -30,8 +30,6 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      first_release: ${{ steps.release.outputs.enabled }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -45,16 +43,6 @@ jobs:
       - run: python -m pip install build twine
       - run: python sdk/build_dist.py
       - run: python -m twine check --strict sdk/dist/*
-      - id: release
-        if: >-
-          github.repository == 'HotaruProject/Hotaru' &&
-          github.event_name == 'push' && github.ref == 'refs/heads/develop' &&
-          github.event.before == '551eba6197e1aabee1093db7a7c94078cc60feba' &&
-          github.event.head_commit.message == 'Release hotaru-sdk 1.0.0'
-        run: |
-          test -f sdk/dist/hotaru_sdk-1.0.0-py3-none-any.whl
-          test -f sdk/dist/hotaru_sdk-1.0.0.tar.gz
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: sdk-dist
@@ -140,30 +128,9 @@ jobs:
             hotaru-sdk build --frozen
           '
 
-  first-tag:
-    needs: [build, desktop, containers]
-    if: needs.build.outputs.first_release == 'true'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - name: Tag the verified first SDK release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag=sdk-v1.0.0
-          if current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha 2>/dev/null); then
-            test "$current" = "$GITHUB_SHA"
-          else
-            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
-          fi
-
   publish:
-    needs: [build, desktop, containers, first-tag]
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' && github.repository == 'HotaruProject/Hotaru' &&
-      needs.build.result == 'success' && needs.desktop.result == 'success' && needs.containers.result == 'success' &&
-      (startsWith(github.ref, 'refs/tags/sdk-v') || needs.first-tag.result == 'success')
+    needs: [build, desktop, containers]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-v') && github.repository == 'HotaruProject/Hotaru'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
