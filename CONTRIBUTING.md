@@ -29,7 +29,7 @@ Send pull requests against the `develop` branch. Direct commits to `main` are re
 ## Core rules
 
 1. **Security boundary**: Do not weaken capability filters in `relay/` (`caps.py`, `firewall.py`, `sandbox.py`, or `denylist.py`). Any changes affecting the isolation boundary require prior architectural review.
-2. **Comment policy**: Hotaru maintains a strict policy of zero `#` comments in Python (`.py`) and module (`.hmod`) files. Self-documenting code with clear variable and function names is required. Verify your diff before committing:
+2. **Comment policy**: Write code without inline or standalone comments. Self-documenting code with clear variable and function names is required. Verify your diff before committing:
    ```bash
    git diff '*.py' '*.hmod' | grep -E "^\+\s*#"
    ```
@@ -49,7 +49,8 @@ Before pushing your branch, run the automated checks locally.
 2. **Strict type checking**:
    Hotaru enforces strict type checking using `basedpyright==1.40.1`. Ensure all targets pass without diagnostics.
 
-   In each of `singularity/backend` and `singularity/frontend`, run `npm ci` followed by `npm test`.
+   In each of `singularity` and `singularity/frontend`, run `npm ci` followed by `npm test`.
+   Run the publisher tests with `uv run --locked python -m unittest discover -s singularity/test -p "test_*.py"`.
    Verify the frontend bundle with `npm run build` in `singularity/frontend`.
 
 3. **Semgrep security scan**:

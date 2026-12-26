@@ -343,8 +343,13 @@ class ModuleManager:
 
         if loaded.manifest.module_id in self._active:
             raise ActivationError(f"module is already active: {loaded.manifest.module_id}")
+        if loaded.bundle and is_kernel:
+            raise ActivationError("SDK packages require a sandbox")
         if not is_kernel and loaded.manifest.module_id in KERNEL_MODULES:
             raise ActivationError("kernel module identity is reserved")
+        panel = getattr(kernel, "panel", None)
+        if not is_kernel and panel is not None:
+            panel.core.graph.bind(loaded.manifest.extensions)
         if not is_kernel and sandbox is None:
             raise ActivationError("external modules require a sandbox")
         requires = [str(item) for item in (getattr(loaded.manifest, "requires", ()) or ())]
@@ -354,8 +359,10 @@ class ModuleManager:
         if sandbox is not None:
             self._sandbox_ref = sandbox
         if not is_kernel and sandbox is not None:
-            is_lazy = self._booting
-            if not is_lazy:
+            is_lazy = self._booting and not loaded.bundle
+            if loaded.bundle:
+                await sandbox.prepare_sdk(loaded.manifest.module_id, loaded.bundle)
+            elif not is_lazy:
                 try:
                     await sandbox.ensure_module_deps(loaded.manifest.module_id, loaded.source, requires)
                 except Exception as exc:
@@ -377,6 +384,8 @@ class ModuleManager:
             for name in loaded.manifest.commands:
                 if not name or any(c.isspace() for c in name):
                     import traceback; traceback.print_exc(); raise ActivationError(f"module command is invalid: {name}")
+            if panel is not None:
+                panel.core.graph.bind(loaded.manifest.extensions)
             commands = self.binder.bind_sandbox(loaded, kernel)
             instance = ModuleInstance(loaded, {"__sandbox__": True}, commands)
             active = ActiveModule(loaded, instance)

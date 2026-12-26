@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .kernel_events import Extensions
 from relay.context import ContextOperations, MessageOperations
 from relay.translation import translate as _translate_text
 
@@ -600,6 +601,10 @@ class ModuleContext(ContextOperations):
     _response_source: Any = None
     _response_form: Any = None
     _response_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+
+    @property
+    def ext(self) -> Extensions:
+        return Extensions(self.runtime, self.module_id)
 
     @property
     def state(self) -> StateNamespace:

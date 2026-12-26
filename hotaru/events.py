@@ -27,6 +27,9 @@ class EventRouter:
         self._handlers.setdefault(family, []).append(handler)
 
     async def dispatch(self, family: str, event: object) -> tuple[object, ...]:
+        from relay.denylist import kernel_private
+        if kernel_private(getattr(event, "raw", event)):
+            return ()
         handlers = tuple(self._handlers.get(family, ()))
         if family != "update":
             handlers += tuple(self._handlers.get("update", ()))

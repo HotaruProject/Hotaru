@@ -6,6 +6,8 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 /tests/
+/examples/
+/kernels/installed.json
 /.tests/
 .env
 runtime.db
@@ -17,3 +19,5 @@ node_modules/
 dist/
 /*.hmod
 
+
+.tgcloud/

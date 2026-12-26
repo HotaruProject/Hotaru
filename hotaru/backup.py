@@ -19,13 +19,28 @@ import zlib
 from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Awaitable, Callable, TypeVar, TypedDict, cast
+from typing import Any, Awaitable, Callable, TypeVar, TypedDict, cast
+
+from nacl.bindings import (
+    crypto_secretstream_xchacha20poly1305_state as Stream,
+    crypto_secretstream_xchacha20poly1305_init_push as stream_writer,
+    crypto_secretstream_xchacha20poly1305_init_pull as stream_reader,
+    crypto_secretstream_xchacha20poly1305_push as push,
+    crypto_secretstream_xchacha20poly1305_pull as pull,
+    crypto_secretstream_xchacha20poly1305_TAG_FINAL as FINAL,
+    crypto_secretstream_xchacha20poly1305_HEADERBYTES as HEADER,
+    crypto_secretstream_xchacha20poly1305_ABYTES as OVERHEAD,
+)
+from hotaru_sdk.bundle import MAGIC as PACKAGE, MAX_ARCHIVE
 
 from goygram.ext import aes_gcm_decrypt, aes_gcm_encrypt
 
 from .modules import HmodLoader, ModuleValidationError
 
 T = TypeVar("T")
+STREAM = b"HBK4"
+CHUNK = 1024 * 1024
+STREAM_LIMIT = 2 * 1024 * CHUNK
 MAGIC = b"HBK3"
 MAGIC_V2 = b"HBK2"
 NONCE_SIZE = 12
@@ -98,6 +113,10 @@ class BackupService:
                 self._validate_name(name)
             if len({name for name, _ in files}) != len(files):
                 raise BackupError("backup contains duplicate paths")
+            if any(name.startswith("modules/") and self._header(path) == PACKAGE for name, path in files):
+                self._write_stream(sealed_path, files, manifest, key)
+                os.replace(sealed_path, destination)
+                return destination
             if sum(path.stat().st_size for _, path in files) > self.max_bytes:
                 raise BackupError("backup exceeds the expanded size limit")
             raw_entries: list[tuple[str, bytes]] = [(name, path.read_bytes()) for name, path in files]
@@ -224,10 +243,91 @@ class BackupService:
                 self._validate_module(data)
         return manifest, files
 
+    @staticmethod
+    def _header(path: Path) -> bytes:
+        with path.open("rb") as stream:
+            return stream.read(4)
+
+    def _write_stream(self, output: Path, files: list[tuple[str, Path]], manifest: Any, key: str | bytes | None) -> None:
+        encoded = json.dumps(manifest, separators=(",", ":")).encode()
+        if len(encoded) > CHUNK or sum(p.stat().st_size for _, p in files) > STREAM_LIMIT:
+            raise BackupError("SDK backup exceeds size limit")
+        state = Stream()
+        with output.open("wb") as out:
+            out.write(STREAM + stream_writer(state, self._key(key)))
+            header = push(state, encoded, STREAM)
+            out.write(struct.pack(">I", len(header)) + header)
+            for name, path in files:
+                bound = MAX_ARCHIVE if name.startswith("modules/") and self._header(path) == PACKAGE else self.max_bytes
+                if path.stat().st_size > bound:
+                    raise BackupError("Backup member too large")
+                digest = hashlib.sha256()
+                with path.open("rb") as source:
+                    while chunk := source.read(CHUNK):
+                        digest.update(chunk)
+                        out.write(push(state, chunk, STREAM))
+                if digest.hexdigest() != manifest["files"][name]["sha256"]:
+                    raise BackupError("Backup source changed")
+            out.write(push(state, b"", STREAM, FINAL))
+
+    def _read_stream(self, path: Path, key: str | bytes | None, folder: Path) -> DryRunResult:
+        state = Stream()
+        try:
+            with path.open("rb") as source:
+                if source.read(4) != STREAM:
+                    raise BackupError("Wrong backup format")
+                stream_reader(state, source.read(HEADER), self._key(key))
+                size = struct.unpack(">I", source.read(4))[0]
+                if not OVERHEAD < size <= CHUNK + OVERHEAD:
+                    raise BackupError("Invalid backup header")
+                raw, tag = pull(state, source.read(size), STREAM)
+                manifest = json.loads(raw)
+                if tag or manifest["format"] != 1 or not manifest["files"]:
+                    raise BackupError("Invalid backup manifest")
+                self._validate_metadata(manifest["metadata"])
+                remaining = STREAM_LIMIT
+                for name, record in manifest["files"].items():
+                    self._validate_name(name)
+                    length = record["size"]
+                    limit = self.max_bytes if name.startswith("state/") else MAX_ARCHIVE
+                    if type(length) is not int or not 0 <= length <= min(remaining, limit):
+                        raise BackupError("Backup member too large")
+                    remaining -= length
+                    target = folder / name
+                    target.parent.mkdir(mode=0o700, exist_ok=True)
+                    digest = hashlib.sha256()
+                    with target.open("xb") as out:
+                        while length:
+                            count = min(length, CHUNK)
+                            data, tag = pull(state, source.read(count + OVERHEAD), STREAM)
+                            if tag or len(data) != count:
+                                raise BackupError("Invalid backup chunk")
+                            digest.update(data)
+                            out.write(data)
+                            length -= count
+                    if digest.hexdigest() != record["sha256"]:
+                        raise BackupError("Backup digest mismatch")
+                    if name.startswith("state/"):
+                        self._validate_state(target.read_bytes())
+                    else:
+                        if target.stat().st_size > self.max_bytes and self._header(target) != PACKAGE:
+                            raise BackupError("Classic module too large")
+                        HmodLoader().load(target)
+                if pull(state, source.read(OVERHEAD), STREAM) != (b"", FINAL) or source.read(1):
+                    raise BackupError("Invalid backup terminator")
+                return {"format": 1, "metadata": manifest["metadata"], "files": tuple(sorted(manifest["files"]))}
+        except BackupError:
+            raise
+        except Exception as exc:
+            raise BackupError("SDK backup verification failed") from exc
+
     def dry_run(self, archive_path: str | Path, key: str | bytes | None = None) -> DryRunResult:
         archive = self._regular(Path(archive_path))
         if archive.suffix != ".hbk":
             raise BackupError("backup must use the .hbk extension")
+        if self._header(archive) == STREAM:
+            with tempfile.TemporaryDirectory() as tmp:
+                return self._read_stream(archive, key, Path(tmp))
         if archive.stat().st_size > self.max_bytes:
             raise BackupError("backup exceeds the size limit")
         fmt, payload = self._unseal(archive, key=key)
@@ -382,6 +482,10 @@ class BackupService:
 
     def stage(self, archive_path: str | Path, directory: str | Path | None = None, key: str | bytes | None = None) -> Path:
         archive = self._regular(Path(archive_path))
+        if archive.suffix == ".hbk" and self._header(archive) == STREAM:
+            with tempfile.TemporaryDirectory() as tmp:
+                checked = self._read_stream(archive, key, Path(tmp))
+                return self._stage_files({name: Path(tmp) / name for name in checked["files"]}, directory)
         if archive.suffix != ".hbk" or archive.stat().st_size > self.max_bytes:
             raise BackupError("backup extension or size is invalid")
         fmt, payload = self._unseal(archive, key=key)
@@ -403,6 +507,10 @@ class BackupService:
                 raise BackupError(f"backup archive is invalid: {type(exc).__name__}: {exc}") from exc
             finally:
                 plain.unlink(missing_ok=True)
+        return self._stage_files(files, directory)
+
+    @staticmethod
+    def _stage_files(files: Mapping[str, bytes | Path], directory: str | Path | None) -> Path:
         destination = Path(directory) if directory is not None else Path(tempfile.mkdtemp(prefix="hotaru-restore-"))
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         try:
@@ -421,7 +529,11 @@ class BackupService:
                         os.fchmod(folder_fd, 0o700)
                         fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
                         with os.fdopen(fd, "wb") as stream:
-                            stream.write(data)
+                            if isinstance(data, Path):
+                                with data.open("rb") as source:
+                                    shutil.copyfileobj(source, stream, CHUNK)
+                            else:
+                                stream.write(data)
                     finally:
                         os.close(folder_fd)
             finally:

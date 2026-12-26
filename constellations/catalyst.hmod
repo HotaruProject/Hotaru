@@ -21,7 +21,7 @@ async def command_ld(ctx: Any, invocation: Any) -> Any:
         await ctx.respond(ctx.t('kernel.kernel.runtime_unavailable'))
         return
     raw_args = str(getattr(invocation, "raw_args", "") or "").strip()
-    inline_source = raw_args.startswith("HOTARU") or "\n" in raw_args
+    inline_source = raw_args.startswith(("HOTARU", "{")) or "\n" in raw_args
     if len(invocation.args) > 1 and not inline_source:
         await ctx.respond(ctx.t('runtime.usage_load', prefix=runtime.config.prefix))
         return
@@ -78,6 +78,7 @@ async def command_ld(ctx: Any, invocation: Any) -> Any:
         return
 
     temporary = None
+    source: Any
     log_lines = ["-----> Fetching module source..."]
     await ctx.respond(f"<pre>{chr(10).join(log_lines)}</pre>", parse_mode="HTML")
     try:
@@ -92,7 +93,7 @@ async def command_ld(ctx: Any, invocation: Any) -> Any:
                 if not Path(source).is_file():
                     await ctx.respond(f"<pre> !     Error: invalid path or url</pre>", parse_mode="HTML", output="edit")
                     return
-                source = Path(source).read_text(encoding="utf-8")
+                source = Path(source)
         else:
             source_msg = cast(Any, reply if reply is not None else inv_msg)
             if source_msg is None:
@@ -101,11 +102,22 @@ async def command_ld(ctx: Any, invocation: Any) -> Any:
             with tempfile.NamedTemporaryFile(suffix=".hmod", delete=False) as handle:
                 temporary = Path(handle.name)
             await getattr(runtime, "_download_module_message")(source_msg, temporary)
-            source = temporary.read_text(encoding="utf-8")
+            source = temporary
+        if isinstance(source, Path):
+            with source.open("rb") as stream:
+                if stream.read(4) != b"\x28\xb5\x2f\xfd":
+                    if source.stat().st_size > 100 * 1024 * 1024:
+                        raise ValueError("Module exceeds 100 MiB")
+                    source = source.read_text(encoding="utf-8")
         log_lines[-1] += " done"
         log_lines.append("-----> Validating capabilities and sandbox...")
         await ctx.respond(f"<pre>{chr(10).join(log_lines)}</pre>", parse_mode="HTML", output="edit")
-        result = await ctx.load_module(source)
+        if isinstance(source, Path):
+            loaded, status = await runtime.load_module(source, caller_id="catalyst")
+            result = {"action": status, "module_id": loaded.manifest.module_id, "version": loaded.manifest.version,
+                      "capabilities": loaded.manifest.capabilities, "extensions": loaded.manifest.extensions, "source": loaded.source}
+        else:
+            result = await ctx.load_module(source)
         log_lines[-1] += " done"
         log_lines.append(f"-----> Launching module {result.get('module_id', '')} v{result.get('version', '')}...")
         await ctx.respond(f"<pre>{chr(10).join(log_lines)}</pre>", parse_mode="HTML", output="edit")
@@ -136,7 +148,7 @@ async def command_ld(ctx: Any, invocation: Any) -> Any:
     action = result["action"]
     if action == "confirm":
         screen = await getattr(runtime, "_render_caps_screen")(
-            result["module_id"], SimpleNamespace(capabilities=result["capabilities"], version=result["version"]),
+            result["module_id"], SimpleNamespace(capabilities=result["capabilities"], version=result["version"], extensions=result["extensions"]),
             result["source"], invocation.chat_id, invocation.message_id,
         )
         if isinstance(screen, tuple):

@@ -5,54 +5,14 @@ import { MetricsStore } from "./telemetry/store.js";
 import Header from "./ui/Header.jsx";
 import TelemetryPanel from "./ui/TelemetryPanel.jsx";
 
-function readServerConfig() {
-  if (typeof window === "undefined") return {};
-  if (window.__SINGULARITY_CONFIG__) return window.__SINGULARITY_CONFIG__;
-  try {
-    const meta = document.querySelector('meta[name="singularity-cfg"]');
-    const encoded = meta?.getAttribute("content") || "";
-    if (!encoded) return {};
-    return JSON.parse(atob(encoded));
-  } catch {
-    return {};
-  }
-}
-
 function resolveRuntimeOptions() {
-  const serverConfig = readServerConfig();
-  let mode = serverConfig.dataMode || "live";
-  let durationMs = Number(serverConfig.shotDurationMs ?? 2200);
-  let sessionToken = serverConfig.sessionToken || "";
-
-  if (typeof window !== "undefined") {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("mode") === "mock" || params.get("mode") === "live") {
-      mode = params.get("mode");
-    }
-    if (params.get("duration") !== null) {
-      const parsed = Number(params.get("duration"));
-      if (Number.isFinite(parsed)) {
-        durationMs = Math.max(0, parsed);
-      }
-    }
-    if (params.get("session")) {
-      sessionToken = params.get("session");
-      try {
-        window.sessionStorage?.setItem("singularity_session_token", sessionToken);
-      } catch {}
-      params.delete("session");
-      const query = params.toString();
-      window.history.replaceState(
-        null,
-        "",
-        `${window.location.pathname}${query ? `?${query}` : ""}${
-          window.location.hash || ""
-        }`
-      );
-    }
-  }
-
-  return { mode, durationMs, sessionToken };
+  const params = new URLSearchParams(window.location.search);
+  const duration = params.get("duration");
+  const durationMs = duration === null ? 2200 : Number(duration);
+  return {
+    mode: import.meta.env.DEV && params.get("mode") === "mock" ? "mock" : "live",
+    durationMs: Number.isFinite(durationMs) ? Math.max(0, durationMs) : 2200,
+  };
 }
 
 export default function App() {
@@ -69,9 +29,9 @@ export default function App() {
     () =>
       new MetricsStore({
         mode: options.mode,
-        sessionToken: options.sessionToken,
+        autoStart: false,
       }),
-    [options.mode, options.sessionToken]
+    [options.mode]
   );
 
   const [shotState, setShotState] = useState(() => director.getState());
@@ -117,6 +77,8 @@ export default function App() {
       setSnapshot(next);
     });
 
+    metricsStore.start();
+
     const onKeyDown = (event) => {
       if (event.key === "Escape" && director.currentShot === "satellite") {
         goToOverview();
@@ -128,7 +90,7 @@ export default function App() {
       window.removeEventListener("keydown", onKeyDown);
       unsubscribeDirector();
       unsubscribeMetrics();
-      metricsStore.destroy();
+      metricsStore.stop();
     };
   }, [director, metricsStore, goToOverview]);
 

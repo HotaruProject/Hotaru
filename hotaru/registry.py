@@ -54,7 +54,10 @@ class CommandRegistry:
             raise ValueError("command name cannot be empty or contain whitespace")
         if not isinstance(module_id, str) or not module_id:
             raise ValueError("every command must belong to a module")
+        from .microkernel import CONTROL
         key = name.casefold()
+        if key in CONTROL:
+            raise ValueError("kernel control command is reserved")
         current = self._items.get(key)
         if current is not None and (current.kernel or current.module_id in KERNEL_MODULES):
             raise ValueError(f"kernel command is reserved: {key}")
@@ -79,6 +82,9 @@ class CommandRegistry:
         return tuple(self._watchers)
 
     def register_alias(self, alias: str, command: str) -> None:
+        from .microkernel import CONTROL
+        if alias.casefold() in CONTROL:
+            raise ValueError("kernel control command is reserved")
         current = self._items.get(alias.casefold())
         if current is not None and (current.kernel or current.module_id in KERNEL_MODULES):
             raise ValueError(f"kernel command is reserved: {alias}")

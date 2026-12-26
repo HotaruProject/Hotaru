@@ -45,6 +45,10 @@ from goygram.security import bootstrap_session
 
 log = logging.getLogger(__name__)
 from .kernel import Kernel
+from .kernel_panel import KernelPanel, PREFIX as KERNEL_PREFIX, callback_data
+from .microkernel import CONTROL, Microkernel
+from .kernel_compat import foreign
+from .kernel_formats import convert_async, is_document
 from .i18n import Lexicon, SUPPORTED_LANGUAGES, Translator
 from .modules import ModuleStager
 from .activation import ModuleManager
@@ -120,6 +124,8 @@ class Runtime:
     started_at: float = field(default_factory=time.monotonic, init=False)
     app: Any = None
     kernel: Kernel | None = None
+    microkernel: Microkernel | None = None
+    kernel_panel: KernelPanel | None = None
     state: StateStore | None = None
     access: Any = None
     account_manager: Any = None
@@ -165,6 +171,7 @@ class Runtime:
     _premium_task: asyncio.Task[None] | None = None
     _kernel_finish_task: asyncio.Task[None] | None = None
     _unload_tasks: dict[str, asyncio.Task[str | None]] = field(default_factory=dict, repr=False)
+    _sdk_requests: dict[str, Any] = field(default_factory=dict, repr=False)
     _module_locks: dict[str, asyncio.Lock] = field(default_factory=dict, repr=False)
     _premium_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _restart_notice: tuple[int, int, str | None, dict[str, Any] | None, bool, float | None] | None = None
@@ -274,7 +281,8 @@ class Runtime:
 
         user_aliases = self.state.get_setting("user_aliases", {})
         for alias, command in user_aliases.items():
-            self.kernel.registry.register_alias(alias, command)
+            if alias.casefold() not in CONTROL:
+                self.kernel.registry.register_alias(alias, command)
         self.capabilities = CapabilityBroker()
         self.context_factory = ModuleContextFactory(self.state, self.responses, self)
         cb_secret = self.state.get_setting("callback_secret")
@@ -458,6 +466,8 @@ class Runtime:
         asyncio.create_task(self._deliver_restart_finish(notice), name="hotaru:restart-finish")
 
     async def _on_callback(self, callback: Any) -> object | None:
+        if callback_data(callback).startswith(KERNEL_PREFIX):
+            return None
         if self.callbacks is None:
             return None
         try:
@@ -1778,6 +1788,8 @@ class Runtime:
         await answer_tl(query, results=[result], cache_time=0, is_personal=True)
 
     async def _on_inline_callback(self, callback: Any) -> Any:
+        if callback_data(callback).startswith(KERNEL_PREFIX):
+            return None
         if self.security is None or self.callbacks is None:
             return None
         sender_id = getattr(callback, "from_id", None)
@@ -2134,14 +2146,21 @@ class Runtime:
     async def load_module(self, source: str | Path, *, consent_screen: Any = None, caller_id: str | None = None) -> tuple[Any, str]:
         if self.stager is None or self.state is None:
             raise RuntimeError(self.t('runtime.not_ready'))
-        with trusted_scope():
-            with tempfile.TemporaryDirectory(prefix=".hotaru-candidate-") as candidate_dir:
-                if isinstance(source, str) and source.startswith(("https://", "http://")):
-                    candidate = self.stage_module_url(source, candidate_dir)
-                elif isinstance(source, str) and ("\n" in source or source.lstrip().startswith("HOTARU")):
-                    candidate = self.stager.stage_text(source, candidate_dir)
-                else:
-                    candidate = self.stage_module(source, candidate_dir)
+        with trusted_scope(), tempfile.TemporaryDirectory(prefix=".hotaru-candidate-") as candidate_dir:
+            if isinstance(source, str) and source.startswith(("https://", "http://")):
+                from .modules import fetch_url_content
+                download = Path(candidate_dir) / "download.hmod"
+                data = await asyncio.to_thread(fetch_url_content, source, max_bytes=self.stager.loader.max_bytes, package_path=download)
+                source = download if download.exists() else data.decode("utf-8")
+                if isinstance(source, str) and not is_document(source) and not source.lstrip().startswith("HOTARU") and "\n" not in source:
+                    raise ValueError("Invalid module source")
+            if isinstance(source, str) and self.microkernel is not None:
+                if is_document(source) or ("\n" in source and not source.lstrip().startswith("HOTARU") and foreign(source)):
+                    source = await convert_async(self.microkernel.graph, source)
+            if isinstance(source, str) and ("\n" in source or source.lstrip().startswith("HOTARU")):
+                candidate = self.stager.stage_text(source, candidate_dir)
+            else:
+                candidate = await asyncio.to_thread(self.stager.loader.load, source)
         unloading = self._unload_tasks.get(candidate.manifest.module_id)
         if unloading is not None:
             await asyncio.shield(unloading)
@@ -2149,7 +2168,17 @@ class Runtime:
         task.add_done_callback(lambda done: done.cancelled() or done.exception())
         return await asyncio.shield(task)
 
-    async def _load_candidate(self, candidate: Any, caller_id: str | None = None) -> tuple[Any, str]:
+    def _hold_package(self, candidate: Any) -> None:
+        requests = self._sdk_requests
+        for handle, old in list(requests.items()):
+            if old.manifest.module_id == candidate.manifest.module_id:
+                requests.pop(handle, None)
+        if len(requests) >= 4:
+            raise ValueError("Too many pending SDK packages")
+        requests[candidate.source] = candidate
+        asyncio.get_running_loop().call_later(300, requests.pop, candidate.source, None)
+
+    async def _load_candidate(self, candidate: Any, caller_id: str | None = None, *, approved: bool = False) -> tuple[Any, str]:
         module_id = candidate.manifest.module_id
         with trusted_scope():
             async with self._module_locks.setdefault(module_id, asyncio.Lock()):
@@ -2163,7 +2192,10 @@ class Runtime:
                 caps = list(candidate.manifest.capabilities)
                 child_caps = set(caps)
                 is_consented = self._caps_consented(module_id, candidate.manifest, candidate.digest)
-                if not is_consented and caller_id and caller_id != "catalyst":
+                if candidate.bundle and not (is_consented or approved):
+                    self._hold_package(candidate)
+                    return candidate, "confirm"
+                if not is_consented and not approved and "events" not in child_caps and caller_id and caller_id != "catalyst":
                     caller_mod = self.modules.get(caller_id) if self.modules is not None else None
                     caller_caps = set(caller_mod.loaded.manifest.capabilities if caller_mod and caller_mod.loaded and caller_mod.loaded.manifest else ())
                     if self._is_kernel_module(caller_id) or caller_id in ("system", "kernel", "loader"):
@@ -2172,24 +2204,26 @@ class Runtime:
                         is_consented = True
                     if is_consented:
                         self._mark_caps_consent(module_id, caps, candidate.digest)
-                if not is_consented:
+                if not is_consented and not approved:
                     return candidate, "confirm"
-                source_text = candidate.source
                 old_path = self.relay_dir / f"{module_id}.hmod"
-                old_source = old_path.read_text(encoding="utf-8") if old_path.is_file() else None
+                active = self.modules.get(module_id) if self.modules is not None else None
+                old_loaded = active.loaded if active else await asyncio.to_thread(self.stager.loader.load, old_path) if old_path.is_file() else None
                 previous = self.state.namespace(module_id).all()
-                loaded = self.stager.stage_text(source_text, self.relay_dir)
+                if candidate.bundle and self.microkernel is not None:
+                    self.microkernel.graph.bind(candidate.manifest.extensions)
+                loaded = await asyncio.to_thread(self.stager.commit, candidate, self.relay_dir)
                 self._mark_caps_consent(module_id, caps, candidate.digest)
-                if self.modules is not None and self.modules.get(module_id) is not None:
-                    result = await self._reload_module(SimpleNamespace(args=(module_id,)), source=source_text)
+                if active is not None:
+                    result = await self._reload_module(SimpleNamespace(args=(module_id,)), previous_state=previous)
                     if result == self.t("runtime.reloaded", module_id=module_id):
                         return loaded, "updated"
                     return loaded, result
                 try:
                     await self.activate_module(str(loaded.path))
                 except Exception as exc:
-                    if old_source is not None:
-                        self.stager.stage_text(old_source, self.relay_dir)
+                    if old_loaded is not None:
+                        await asyncio.to_thread(self.stager.commit, old_loaded, self.relay_dir)
                     else:
                         loaded.path.unlink(missing_ok=True)
                     self.state.delete_module(module_id)
@@ -2337,7 +2371,7 @@ class Runtime:
         async with self._module_locks.setdefault(module_id, asyncio.Lock()):
             return await self._reload_module(invocation, source=source)
 
-    async def _reload_module(self, invocation: Any, *, source: str | None = None) -> Any:
+    async def _reload_module(self, invocation: Any, *, source: str | None = None, previous_state: dict[str, Any] | None = None) -> Any:
         if len(invocation.args) not in (1, 2) or self.modules is None:
             return self.t('runtime.usage_reload', prefix=self.config.prefix)
         force = len(invocation.args) == 2 and invocation.args[1].casefold() == "force"
@@ -2354,10 +2388,12 @@ class Runtime:
             candidate = self.relay_dir / f"{module_id}.hmod"
             reload_path = candidate if not is_kernel and candidate.is_file() else old_path
             if reload_path == candidate:
-                candidate_loaded = self.modules.loader.load(candidate)
+                candidate_loaded = await asyncio.to_thread(self.modules.loader.load, candidate)
                 if candidate_loaded.manifest.module_id != module_id:
                     return self.t('runtime.id_mismatch', module_id=module_id)
                 if not self._caps_consented(module_id, candidate_loaded.manifest, candidate_loaded.digest):
+                    if candidate_loaded.bundle:
+                        self._hold_package(candidate_loaded)
                     return await self._render_caps_screen(
                         module_id, candidate_loaded.manifest, candidate_loaded.source,
                         getattr(invocation, "chat_id", None), getattr(invocation, "message_id", 0),
@@ -2382,7 +2418,12 @@ class Runtime:
                         finally:
                             Path(rollback.name).unlink(missing_ok=True)
                     else:
-                        self.stager.stage_text(old_source, old_path.parent)
+                        await asyncio.to_thread(self.stager.commit, active.loaded, old_path.parent)
+                        if previous_state is not None and self.state is not None:
+                            self.state.delete_module(module_id)
+                            namespace = self.state.namespace(module_id)
+                            for key, value in previous_state.items():
+                                namespace.set(key, value)
                     await self.modules.activate_source(old_path, self.kernel, sandbox=self.sandbox, is_kernel=is_kernel)
                 except Exception:
                     return self.t('runtime.rollback_failed', error=type(exc).__name__)
@@ -2406,7 +2447,9 @@ class Runtime:
             version = "1.0.0"
             if active is not None:
                 version = active.loaded.manifest.version
-                if active.loaded.path.is_file():
+                if active.loaded.bundle is not None:
+                    target_path = active.loaded.bundle.archive
+                elif active.loaded.path.is_file():
                     target_path = active.loaded.path
                 elif active.loaded.source:
                     source_bytes = str(active.loaded.source).encode("utf-8")
@@ -2419,6 +2462,10 @@ class Runtime:
             if target_path is None and source_bytes is None:
                 return self.t('runtime.module_missing', module_id=module_id)
             file_name = f"{module_id}.hmod"
+            if active is not None and not getattr(active.loaded, "bundle", None) and active.loaded.manifest.source_format:
+                target_path = None
+                source_bytes = active.loaded.manifest.original_source.encode("utf-8")
+                file_name = module_id + active.loaded.manifest.source_suffix
             caption = self.t('runtime.export_caption', module=module_id, version=version)
             import tempfile
             temp_path: str | None = None
@@ -2432,7 +2479,7 @@ class Runtime:
                 file_payload = temp_path
             try:
                 if ctx is not None and hasattr(ctx, "respond_file"):
-                    await ctx.respond_file(file_payload, caption=caption, file_name=file_name, mime_type="text/plain")
+                    await ctx.respond_file(file_payload, caption=caption, file_name=file_name, mime_type="application/zstd" if active and getattr(active.loaded, "bundle", None) else "text/plain")
                     return None
                 if ctx is not None and hasattr(ctx, "send_file"):
                     await ctx.send_file(file_payload, file_name=file_name, caption=caption, output="auto")
@@ -2451,7 +2498,7 @@ class Runtime:
             return set()
         namespace = self.state.namespace(module_id)
         consent: object = namespace.get("caps-consent")
-        if isinstance(consent, list):
+        if isinstance(consent, list) and digest is None:
             return {value for value in cast("list[object]", consent) if isinstance(value, str)}
         if not isinstance(consent, dict):
             return set()
@@ -2468,9 +2515,14 @@ class Runtime:
     def _caps_consented(self, module_id: str, manifest: Any, digest: str) -> bool:
         if manifest.module_id != module_id:
             return False
+        if getattr(manifest, "sdk", False):
+            if self.state is None:
+                return False
+            record = self.state.namespace(module_id).get("caps-consent")
+            return isinstance(record, dict) and cast(dict[str, Any], record).get("digest") == digest and set(manifest.capabilities).issubset(self._approved_caps(module_id, digest))
         if not manifest.capabilities:
             return True
-        return set(manifest.capabilities).issubset(self._approved_caps(module_id))
+        return set(manifest.capabilities).issubset(self._approved_caps(module_id, digest if "events" in manifest.capabilities else None))
 
     def _mark_caps_consent(self, module_id: str, capabilities: list[str], digest: str) -> None:
         if self.state is not None:
@@ -2479,6 +2531,19 @@ class Runtime:
 
     async def _render_caps_screen(self, module_id: str, manifest: Any, source: str, chat_id: int | str | None, message_id: int, *, caller_id: str | None = None, notice: str | None = None) -> tuple[str, list[list[dict[str, Any]]]] | str:
         capabilities = sorted(set(manifest.capabilities) - self._approved_caps(module_id))
+        if "events" in manifest.capabilities:
+            capabilities = sorted(set(capabilities) | {"events"})
+        if source.startswith("sdk:"):
+            candidate = self._sdk_requests.get(source)
+            if candidate is None or candidate.manifest.module_id != module_id:
+                raise ValueError("Expired SDK package")
+            capabilities = sorted(candidate.manifest.capabilities)
+            versions = ", ".join(row["requirement"] for row in candidate.bundle.lock["packages"])
+            if len(versions) > 1800:
+                versions = ", ".join(candidate.manifest.requires)
+            if len(versions) > 2200:
+                raise ValueError("Dependency list too long to confirm")
+            notice = f"Hotaru SDK · TAR.ZST · {len(candidate.bundle.limits.files)} files · {candidate.bundle.limits.size:,} B\nSHA-256 {candidate.digest}\n{versions}"
         cap_icons = {
             "mt": '<tg-emoji emoji-id="5258152182150077732">⚡️</tg-emoji>',
             "files": '<tg-emoji emoji-id="5257969839313526622">📁</tg-emoji>',
@@ -2502,6 +2567,9 @@ class Runtime:
             else:
                 title = cap
                 detail = self.t("runtime.unknown_capability", "unknown capability (denied)")
+            if cap == "events":
+                channels = [f"{direction} {key}.{event}" for key, spec in manifest.extensions.items() for direction in ("publish", "subscribe") for event in spec.get(direction, [])]
+                detail += " · " + ", ".join(channels)
             caps_blocks.append(f"{c_icon} <b>{html.escape(title)}</b> (<code>{html.escape(cap)}</code>)<br><i>{html.escape(detail)}</i>")
         caps_body = "<br><br>".join(caps_blocks) if caps_blocks else f"<i>{html.escape(self.t('common.none'))}</i>"
         req_title = "Запрашиваемые права:" if getattr(self.config, "language", "en") == "ru" else "Requested capabilities:"
@@ -2526,7 +2594,7 @@ class Runtime:
             [
                 [
                     self.screens.kernel_button(self.t('common.confirm'), "caps_confirm", style="success", module=module_id, source=source),
-                    self.screens.kernel_button(self.t('common.cancel'), "caps_cancel", style="danger", module=module_id),
+                    self.screens.kernel_button(self.t('common.cancel'), "caps_cancel", style="danger", module=module_id, source=source if source.startswith("sdk:") else ""),
                 ],
             ],
         )
@@ -2536,6 +2604,7 @@ class Runtime:
         if owner_id is not None and getattr(nav, "actor", None) != owner_id:
             raise PermissionError("only the human owner can cancel module consent")
         module_id = str(nav.arg("module", "")).casefold()
+        self._sdk_requests.pop(nav.arg("source", ""), None)
         waiter = getattr(self, "_pending_caps_consents", {}).pop(module_id, None)
         if waiter is not None and not waiter.done():
             waiter.set_exception(PermissionError("module installation cancelled by user"))
@@ -2557,13 +2626,19 @@ class Runtime:
             return Screen(self.t('runtime.module_missing', module_id=module_id), toast=self.t('runtime.source_missing'), alert=True)
         await nav.toast(self.t('runtime.loading_module', module_id=module_id))
         try:
-            with trusted_scope(), tempfile.TemporaryDirectory(prefix=".hotaru-consent-") as candidate_dir:
-                candidate = self.stager.stage_text(source, candidate_dir)
-            if candidate.manifest.module_id != module_id:
-                raise ValueError("module approval mismatch")
-            caps = list(candidate.manifest.capabilities)
-            self._mark_caps_consent(module_id, caps, candidate.digest)
-            loaded, action = await self.load_module(candidate.source)
+            if source.startswith("sdk:"):
+                candidate = self._sdk_requests.pop(source, None)
+                if candidate is None or candidate.manifest.module_id != module_id:
+                    raise ValueError("Expired SDK package")
+                loaded, action = await self._load_candidate(candidate, approved=True)
+            else:
+                with trusted_scope(), tempfile.TemporaryDirectory(prefix=".hotaru-consent-") as candidate_dir:
+                    candidate = self.stager.stage_text(source, candidate_dir)
+                if candidate.manifest.module_id != module_id:
+                    raise ValueError("module approval mismatch")
+                caps = list(candidate.manifest.capabilities)
+                self._mark_caps_consent(module_id, caps, candidate.digest)
+                loaded, action = await self.load_module(candidate.source)
             if action not in {"loaded", "updated"}:
                 raise RuntimeError(action)
             waiter = getattr(self, "_pending_caps_consents", {}).pop(module_id, None)
@@ -2820,7 +2895,7 @@ class Runtime:
             user_aliases = self.state.get_setting("user_aliases", {})
             if isinstance(user_aliases, dict) and hasattr(self.kernel, "registry"):
                 for alias, command in cast('dict[object, object]', user_aliases).items():
-                    if isinstance(alias, str) and isinstance(command, str):
+                    if isinstance(alias, str) and isinstance(command, str) and alias.casefold() not in CONTROL:
                         self.kernel.registry.register_alias(alias, command)
             self.kernel.suspended = self.state.get_setting("suspended") == "1"
 
@@ -3028,7 +3103,7 @@ class Runtime:
         loaded = self.modules.loader.load(source_path)
         if loaded.manifest.module_id != module_id:
             raise ValueError("module id mismatch")
-        if not set(loaded.manifest.capabilities).issubset(self._approved_caps(module_id)):
+        if not self._caps_consented(module_id, loaded.manifest, loaded.digest):
             raise ValueError("capabilities changed; !trust required")
         await self.activate_module(source_path, backup=False)
         self._mark_caps_consent(module_id, list(loaded.manifest.capabilities), loaded.digest)
@@ -3320,7 +3395,7 @@ class Runtime:
         async with self._singularity_lock:
             try:
                 with trusted_scope():
-                    from singularity import SingularityKernel
+                    from singularity.kernel import SingularityKernel
 
                     if self.singularity is None:
                         self.singularity = SingularityKernel(self)
@@ -3328,24 +3403,14 @@ class Runtime:
             except Exception as exc:
                 log.warning("Singularity startup skipped: %s", exc)
 
-    async def sync_web_app(self, clean_bot: str | None = None, force: bool = False) -> dict[str, Any]:
-        if not getattr(self.config, "singularity_enabled", True) or getattr(self.config, "weboff", False):
+    async def sync_web_app(self) -> dict[str, Any]:
+        if not self.config.singularity_enabled or self.config.weboff:
             return {}
-        svc = getattr(self, "singularity", None)
-        if svc is None and hasattr(self, "_start_singularity"):
+        if self.singularity is None:
             await self._start_singularity()
-            svc = getattr(self, "singularity", None)
-        ready_info: dict[str, Any] = {}
-        if svc is not None and hasattr(svc, "ensure_ready"):
-            ready_info = await svc.ensure_ready()
-            tunnel_url = str(ready_info.get("tunnel_url") or getattr(svc, "tunnel_url", "") or "")
-            if tunnel_url.startswith("https://"):
-                try:
-                    from singularity.relay import sync_all_accounts_menu_button
-                    await sync_all_accounts_menu_button(self, tunnel_url)
-                except Exception:
-                    pass
-        return ready_info
+        if self.singularity is None:
+            return {}
+        return await self.singularity.ensure_ready()
 
     async def _stop_singularity(self) -> None:
         svc = self.singularity
@@ -3380,6 +3445,10 @@ class Runtime:
             assert app is not None
             try:
                 await self.authorize()
+                if self.kernel is not None and self.microkernel is None:
+                    self.microkernel = Microkernel(self, self.config.state_path.parent)
+                    self.kernel_panel = KernelPanel(self, self.microkernel)
+                    self.kernel.panel = self.kernel_panel
                 session_user = getattr(getattr(app, "session", None), "data", {}).get("user", {})
                 set_premium(bool(session_user.get("premium")))
                 self._premium_task = asyncio.create_task(self._init_premium(), name="hotaru:init-premium")
@@ -3536,6 +3605,10 @@ class Runtime:
             await step("tasks", asyncio.gather(*pending, return_exceptions=True))
             if self._loop_guard is not None:
                 sync("loop-guard", self._loop_guard.stop)
+            if self.kernel_panel is not None:
+                await step("kernel-panel", self.kernel_panel.close())
+            if self.microkernel is not None:
+                sync("microkernel", self.microkernel.close)
             if self.inline is not None:
                 await step("inline", self.inline.stop(), 15.0)
             if self._forms is not None:

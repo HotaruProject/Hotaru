@@ -13,7 +13,11 @@ export default function Header({
         <div
           className="nav-status-dot"
           data-state={isHealthy ? "live" : "sync"}
-          title={isHealthy ? "System telemetry live" : "Synchronizing"}
+          title={
+            isHealthy ? "System telemetry live" :
+              status === "locked" ? "Open from the owner’s Hotaru bot in Telegram" :
+                status === "offline" ? "Telemetry unavailable" : "Synchronizing"
+          }
         />
       </div>
     </header>

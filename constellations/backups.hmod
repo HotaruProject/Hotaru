@@ -117,7 +117,8 @@ async def send_now(ctx: Any, nav: Any) -> Any:
 
 async def task_send(ctx: Any) -> None:
     ready = getattr(ctx.runtime, "_forum_ready", None)
-    if ready is None or not ready.is_set():
+    inline = getattr(ctx.runtime, "inline", None)
+    if ready is None or not ready.is_set() or inline is None or not inline.ready.is_set():
         return
     await _send(ctx, automatic=True)
 

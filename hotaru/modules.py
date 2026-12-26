@@ -6,16 +6,20 @@ import hashlib
 import html
 import json
 import os
+import secrets
+import shutil
+import weakref
 import re
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
 from relay.firewall import trusted_scope
+from hotaru_sdk.bundle import Bundle, MAGIC, MAX_ARCHIVE
 
 
 class ModuleValidationError(ValueError):
@@ -47,6 +51,11 @@ class ModuleManifest:
     bot_commands: tuple[str, ...] = ()
     name: str = ""
     developer: str = ""
+    extensions: dict[str, Any] = field(default_factory=dict)
+    source_format: str = ""
+    source_suffix: str = ""
+    original_source: str = ""
+    sdk: bool = False
 
     @property
     def description(self) -> str:
@@ -139,6 +148,7 @@ class LoadedModule:
     digest: str
     source: str
     manifest: ModuleManifest
+    bundle: Bundle | None = None
 
 
 class HmodLoader:
@@ -146,6 +156,23 @@ class HmodLoader:
         if max_bytes < 1:
             raise ValueError("max_bytes must be positive")
         self.max_bytes = max_bytes
+        self._packages: weakref.WeakValueDictionary[str, Bundle] = weakref.WeakValueDictionary()
+
+    def _package(self, path: Path) -> LoadedModule:
+        with path.open("rb") as stream:
+            hasher = hashlib.sha256()
+            while data := stream.read(1024 * 1024):
+                hasher.update(data)
+            digest = hasher.hexdigest()
+        bundle = self._packages.get(digest)
+        if bundle is None:
+            base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+            bundle = Bundle(path, base.resolve() / "hotaru" / "module-deps" / "packages")
+            if bundle.digest != digest:
+                raise ModuleValidationError("Package changed during validation")
+            self._packages[digest] = bundle
+        manifest = replace(self._build_manifest(cast(dict[object, object], bundle.manifest)), sdk=True, source_format="hotaru.sdk@1", source_suffix=".hmod")
+        return LoadedModule(path, digest, "sdk:" + secrets.token_urlsafe(24), manifest, bundle)
 
     def load(self, path: str | Path) -> LoadedModule:
         candidate = Path(path)
@@ -154,6 +181,15 @@ class HmodLoader:
             size = candidate.stat().st_size
         except OSError as exc:
             raise ModuleValidationError("module cannot be inspected") from exc
+        with candidate.open("rb") as stream:
+            packaged = stream.read(4) == MAGIC
+        if packaged:
+            if size > MAX_ARCHIVE:
+                raise ModuleValidationError("SDK package exceeds 512 MiB")
+            try:
+                return self._package(candidate)
+            except Exception as exc:
+                raise ModuleValidationError(f"Invalid SDK package: {exc}") from exc
         if size > self.max_bytes:
             raise ModuleValidationError("module exceeds the size limit")
         try:
@@ -364,6 +400,17 @@ class HmodLoader:
             publications[name] = dict(metadata, scope=scope, modules=consumers)
             publications[name]["value" if has_value else "provider"] = value if has_value else provider
 
+        from .kernel_formats import source_info
+        from .microkernel import CONTROL, requirements
+        try:
+            extensions = requirements(raw.get("extensions", {}))
+            if any(x.get("publish") or x.get("subscribe") for x in extensions.values()) and "events" not in cast(list[str], capabilities):
+                raise ModuleValidationError("Event channels require the events capability")
+            fmt, suffix, original = source_info(raw.get("source"))
+        except ValueError as exc:
+            raise ModuleValidationError(str(exc)) from exc
+        if any(cmd.casefold() in CONTROL for cmd in cast(list[str], commands)):
+            raise ModuleValidationError("kernel control command is reserved")
         return ModuleManifest(
             module_id,
             version,
@@ -384,6 +431,10 @@ class HmodLoader:
             tuple(cast("list[str]", bot_commands)),
             name=name,
             developer=developer,
+            extensions=extensions,
+            source_format=fmt,
+            source_suffix=suffix,
+            original_source=original,
         )
 
     @staticmethod
@@ -471,7 +522,7 @@ def extract_blob_content(content_bytes: bytes, url: str | None = None) -> bytes:
     return content_bytes
 
 
-def fetch_url_content(url: str, *, timeout: float = 15.0, max_bytes: int = 20 * 1024 * 1024) -> bytes:
+def fetch_url_content(url: str, *, timeout: float = 15.0, max_bytes: int = 20 * 1024 * 1024, package_path: Path | None = None) -> bytes:
     current_url = ModuleStager.normalize_url(url)
     data = b""
     for _ in range(10):
@@ -493,9 +544,20 @@ def fetch_url_content(url: str, *, timeout: float = 15.0, max_bytes: int = 20 * 
                             current_url = norm
                             continue
                     content_length = response.headers.get("Content-Length")
+                    head = response.read(4) if package_path is not None else b""
+                    if package_path is not None and head == MAGIC:
+                        if content_length and int(content_length) > MAX_ARCHIVE:
+                            raise ModuleFetchError("SDK package exceeds 512 MiB")
+                        with package_path.open("xb") as out:
+                            out.write(head)
+                            while chunk := response.read(1024 * 1024):
+                                if out.tell() + len(chunk) > MAX_ARCHIVE:
+                                    raise ModuleFetchError("SDK package exceeds 512 MiB")
+                                out.write(chunk)
+                        return b""
                     if content_length is not None and int(content_length) > max_bytes:
                         raise ModuleFetchError("download exceeds the size limit")
-                    data = response.read(max_bytes + 1)
+                    data = head + response.read(max_bytes + 1)
                     if len(data) > max_bytes:
                         raise ModuleFetchError("download exceeds the size limit")
                     break
@@ -580,7 +642,9 @@ class ModuleStager:
             path.unlink(missing_ok=True)
 
     def stage(self, source: str | Path, destination: str | Path) -> LoadedModule:
-        loaded = self.loader.load(source)
+        return self.commit(self.loader.load(source), destination)
+
+    def commit(self, loaded: LoadedModule, destination: str | Path) -> LoadedModule:
         from .registry import KERNEL_MODULES
 
         if loaded.manifest.module_id in KERNEL_MODULES:
@@ -596,13 +660,17 @@ class ModuleStager:
         temporary_path = Path(temporary)
         try:
             with os.fdopen(fd, "wb") as handle:
-                handle.write(loaded.source.encode("utf-8"))
+                if loaded.bundle:
+                    with loaded.bundle.archive.open("rb") as stream:
+                        shutil.copyfileobj(stream, handle, 1024 * 1024)
+                else:
+                    handle.write(loaded.source.encode("utf-8"))
                 handle.flush()
                 os.fsync(handle.fileno())
             os.chmod(temporary_path, 0o600)
             target = root / f"{loaded.manifest.module_id}.hmod"
             os.replace(temporary_path, target)
-            return self.loader.load(target)
+            return replace(loaded, path=target)
         finally:
             temporary_path.unlink(missing_ok=True)
 

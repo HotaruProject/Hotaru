@@ -603,6 +603,31 @@ _template_providers = {}
 _template_resolving = set()
 
 
+class ExtensionProxy:
+    def __init__(self, names):
+        self.names = frozenset(names)
+
+    def has(self, name):
+        return name in self.names
+
+    async def call(self, name, method, value):
+        if not self.has(name):
+            raise ValueError("Extension unavailable")
+        return _cap_call("$extension", {"name": name, "method": method, "value": value})
+
+    async def emit(self, name, event, data):
+        return _cap_call("events", {"op": "emit", "name": name, "event": event, "data": data})
+
+    async def receive(self, name, event):
+        return _cap_call("events", {"op": "receive", "name": name, "event": event})
+
+    async def peek(self, name, event):
+        return _cap_call("events", {"op": "peek", "name": name, "event": event})
+
+    async def ack(self, name, event, ident):
+        return _cap_call("events", {"op": "ack", "name": name, "event": event, "id": ident})
+
+
 class SandboxContext(ContextOperations):
     def __init__(self, tools, payload):
         payload = payload or {}
@@ -611,6 +636,7 @@ class SandboxContext(ContextOperations):
         self.args = list(payload.get("args") or [])
         self.topic_id = payload.get("topic_id")
         self.state = _StateProxy()
+        self.ext = ExtensionProxy(payload.get("extensions", ()))
         self.tools = SimpleNamespace(**{k: v for k, v in (tools or {}).items()})
         self._msg = payload
 
@@ -1415,9 +1441,23 @@ def main():
     sec_rand = install_secure_random()
     tools = _build_tools(cfg.get("toolkit_source", ""))
     ns = {"__name__": cfg.get("module_id", "sandbox"), "cap": _cap_call, "mt": _mt_call, "net": _net_call, "tools": SimpleNamespace(**tools), "logs": _WorkerLogs(), "random": sec_rand, "secrets": sec_rand}
+    functions = cfg.get("kernel_functions", [])
+    if functions:
+        if cfg.get("deps_root"):
+            sys.path.append(cfg["deps_root"])
+        ns = {"__name__": cfg["module_id"]}
     try:
-        code = compile(cfg["source"], cfg.get("module_id", "sandbox"), "exec", flags=__future__.annotations.compiler_flag, dont_inherit=True)
-        exec(code, ns, ns)
+        if cfg.get("sdk"):
+            root = Path(cfg["deps_root"])
+            sys.dont_write_bytecode = True
+            sys.path.extend(str(root / part) for part in ("api", "src", "lib", "."))
+            from hotaru_sdk import _boot
+            ns.update(_boot(cfg["sdk"]["entrypoint"], str(root), cfg["sdk"]["manifest"]))
+        else:
+            code = compile(cfg["source"], cfg.get("module_id", "sandbox"), "exec", flags=__future__.annotations.compiler_flag, dont_inherit=True)
+            exec(code, ns, ns)
+        if functions and not all(callable(ns.get(fn)) for fn in functions):
+            raise ValueError("Missing kernel function")
         for name, definition in ns.get("HOTARU", {}).get("template_fields", {}).items():
             if "provider" in definition:
                 _template_providers[cfg["module_id"] + "/" + name] = ns["template_" + definition["provider"]]
@@ -1435,6 +1475,19 @@ def main():
     threading.Thread(target=_cpu_watch_loop, daemon=True).start()
 
     def _execute(req):
+        if functions:
+            try:
+                target = req["target"]
+                if target not in functions:
+                    raise PermissionError("Unknown function")
+                result = ns[target](req["payload"])
+                if asyncio.iscoroutine(result):
+                    result = asyncio.run(result)
+                if len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode()) > 32768:
+                    raise ValueError("Kernel output too large")
+                return {"ok": True, "result": result}
+            except BaseException as exc:
+                return {"ok": False, "error": type(exc).__name__}
         if "cb" in req:
             cb_data = req["cb"]
             action_id = cb_data.get("action_id")
@@ -1614,7 +1667,7 @@ def main():
         except Exception:
             pass
 
-    with ThreadPoolExecutor() as pool:
+    with ThreadPoolExecutor(max_workers=(cfg.get("sdk") or {}).get("concurrency")) as pool:
         while True:
             line = sys.stdin.readline()
             if not line:
@@ -1834,7 +1887,9 @@ class ModuleSandbox:
         nproc: int = int(os.environ.get("HOTARU_SANDBOX_NPROC", "512")),
         spawn_timeout: float = 60.0,
         idle_timeout: float = 300.0,
+        kernel_functions: tuple[str, ...] = (),
     ) -> None:
+        self.kernel_functions = kernel_functions
         self.runtime = runtime
         self.nproc = nproc
         self.spawn_timeout = spawn_timeout
@@ -1846,6 +1901,7 @@ class ModuleSandbox:
         self._activity: dict[str, float] = {}
         self._module_defs: dict[str, tuple[str, list[str]]] = {}
         self._module_deps: dict[str, str] = {}
+        self._sdk: dict[str, Any] = {}
         self._module_requires: dict[str, Sequence[str]] = {}
         self._ensure_locks: dict[str, asyncio.Lock] = {}
         self._respond_sources: dict[Any, Any] = {}
@@ -2041,7 +2097,10 @@ class ModuleSandbox:
     def workspace(self, module_id: str, *, namespaces: bool | None = None) -> Path:
         if namespaces is None:
             namespaces = self._namespaces
-        workspace_root = (self.runtime.config.state_path.parent / "workspaces").resolve()
+        workspace_root = self.runtime.config.state_path.parent.resolve()
+        if self.kernel_functions:
+            workspace_root = workspace_root / "kernels"
+        workspace_root = workspace_root / "workspaces"
         if not module_id or Path(module_id).name != module_id or module_id in {".", ".."}:
             raise PermissionError("invalid module workspace")
         workspace = workspace_root / module_id
@@ -2058,7 +2117,9 @@ class ModuleSandbox:
             namespaces = self._namespaces
         deps = self._module_deps.get(module_id)
         workspace = self.workspace(module_id, namespaces=namespaces)
-        hello = {
+        hello: dict[str, Any] = {
+            "kernel_functions": self.kernel_functions,
+            "sdk": self._sdk[module_id].info if module_id in self._sdk else None,
             "module_id": module_id,
             "source": source,
             "commands": commands,
@@ -2073,6 +2134,7 @@ class ModuleSandbox:
             "deps_root": "/opt/pkgs" if namespaces and deps else deps or "",
             "workspace": str(workspace),
             "protected": [
+                str(self.runtime.config.state_path.parent.resolve() / "kernels"),
                 str(Path(self.runtime.config.session_dir).resolve()),
                 str((Path(self.runtime.config.session_dir) / f"{self.runtime.config.session_name}.vault").resolve()),
                 str((Path(self.runtime.config.session_dir) / f"{self.runtime.config.session_name}.session").resolve()),
@@ -2105,6 +2167,11 @@ class ModuleSandbox:
                 **cli_config,
             }
             cwd = str(workspace)
+        if self.kernel_functions or module_id in self._sdk:
+            env.pop("PYTHONPATH", None)
+            env.pop("GH_CONFIG_DIR", None)
+            env.pop("GIT_CONFIG_GLOBAL", None)
+            argv = [argv[0], "-s", "-S", "-P", "-c", WORKER_SOURCE]
         process = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,
@@ -2115,10 +2182,22 @@ class ModuleSandbox:
             preexec_fn=self._make_preexec(namespaces, deps, str(workspace)),
         )
         assert process.stdin is not None and process.stdout is not None
-        process.stdin.write((_proto_dumps(hello) + "\n").encode("utf-8"))
-        process.stdin.flush()
-        ready = self._readline(process)
-        payload = _json_dict(ready) if ready else {}
+        watchdog = threading.Timer(self.spawn_timeout, process.kill) if self.kernel_functions or module_id in self._sdk else None
+        if watchdog:
+            watchdog.start()
+        try:
+            process.stdin.write((_proto_dumps(hello) + "\n").encode("utf-8"))
+            process.stdin.flush()
+            ready = self._readline(process)
+            payload = _json_dict(ready) if ready else {}
+        except BaseException:
+            process.kill()
+            process.wait()
+            self._close_pipes(process)
+            raise
+        finally:
+            if watchdog:
+                watchdog.cancel()
         if not payload.get("ok"):
             stderr_tail = ""
             try:
@@ -2163,6 +2242,29 @@ class ModuleSandbox:
         base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
         return Path(base) / "hotaru" / "module-deps"
 
+    async def prepare_sdk(self, module_id: str, bundle: Any) -> None:
+        path = await asyncio.to_thread(bundle.prepare)
+        self._module_deps[module_id] = path
+        self._sdk[module_id] = bundle
+
+    async def start_kernel(self, key: str, source: str, path: str) -> None:
+        if not self.kernel_functions:
+            raise ValueError("Kernel sandbox required")
+        self._module_deps[key] = path
+        await self.start_module(key, source, [])
+
+    async def compute(self, key: str, fn: str, payload: Any) -> Any:
+        if fn not in self.kernel_functions:
+            raise PermissionError("Undeclared kernel function")
+        result = await self._roundtrip(key, {"command": "compute", "target": fn, "payload": payload})
+        if not result or result.get("ok") is not True:
+            raise ValueError(f"Kernel function failed: {fn}")
+        value = result.get("result")
+        check_size = len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
+        if check_size > 32768:
+            raise ValueError("Kernel output too large")
+        return value
+
     async def ensure_module_deps(self, module_id: str, source: str, extra: Sequence[str] = ()) -> str | None:
         from hotaru.deps import install_module_deps
 
@@ -2188,6 +2290,24 @@ class ModuleSandbox:
         return True
 
     async def call(self, module_id: str, command: str, args: list[str], payload: dict[str, Any], source: Any = None, target: str | None = None, context: Any = None, nav: Any = None) -> Any:
+        core = getattr(self.runtime, "microkernel", None)
+        if core is not None and self.runtime.modules.get(module_id) is not None:
+            manifest = core.manifest(module_id)
+            payload = dict(payload)
+            event = str(payload.get("source", "command"))
+            if target and target.startswith("watcher_"):
+                event = "watcher"
+            if event == "new":
+                event = "command"
+            if nav is None and event in ("command", "edit", "watcher", "bot", "inline"):
+                chat = payload.get("chat_id") or getattr(source, "from_id", None)
+                async with core.enter(module_id, event, command, chat):
+                    payload["extensions"] = core.graph.bind(core.manifest(module_id).extensions)
+                    return await self.execute(module_id, command, args, payload, source, target, context, nav)
+            payload["extensions"] = core.graph.bind(manifest.extensions)
+        return await self.execute(module_id, command, args, payload, source, target, context, nav)
+
+    async def execute(self, module_id: str, command: str, args: list[str], payload: dict[str, Any], source: Any = None, target: str | None = None, context: Any = None, nav: Any = None) -> Any:
         context = context or self.runtime.context_factory.create(module_id, source)
         config = context.config
         payload = dict(payload, version=context.version, started_at=self.runtime.started_at, mt_layer=_mt_layer_payload(self.runtime), config={
@@ -2198,6 +2318,10 @@ class ModuleSandbox:
         })
         payload.setdefault("language", context.i18n.language)
         payload["from_id"] = getattr(source, "from_id", None)
+        if module_id in self._sdk:
+            owner = getattr(getattr(self.runtime, "kernel", None), "owner_id", None)
+            payload["sdk_owner"] = bool(owner and payload["from_id"] == owner)
+        payload["out"] = bool(getattr(source, "out", False))
         payload["prefix"] = self.runtime.config.prefix
         payload["memory"] = getattr(self.runtime, "get_memory_usage", lambda: 0)()
         rid = self._next_rid()
@@ -2282,7 +2406,15 @@ class ModuleSandbox:
                     requires = self._module_requires.get(module_id, ())
                     await self.ensure_module_deps(module_id, source, requires)
                 loop = asyncio.get_running_loop()
-                await loop.run_in_executor(None, lambda: self._spawn_worker(module_id, source, commands))
+                spawn = loop.run_in_executor(None, lambda: self._spawn_worker(module_id, source, commands))
+                if self.kernel_functions or module_id in self._sdk:
+                    try:
+                        await asyncio.shield(spawn)
+                    except asyncio.CancelledError:
+                        spawn.add_done_callback(lambda task: self.stop_module(module_id) if not task.cancelled() and task.exception() is None else None)
+                        raise
+                else:
+                    await spawn
                 process = self._workers.get(module_id)
             if process is None or process.poll() is not None:
                 raise SandboxError(f"sandbox worker is not running: {module_id}")
@@ -2331,6 +2463,12 @@ class ModuleSandbox:
                 if message is None:
                     break
                 self._activity[module_id] = time.monotonic()
+                if self.kernel_functions:
+                    if any(field in message for field in ("cap", "op_call", "respond", "cb_respond")):
+                        self._kill_worker(module_id, SandboxError("Kernel workers cannot request host operations"))
+                        return
+                    if "log" in message:
+                        continue
                 if "cap" in message:
                     self._pending_caps.setdefault(module_id, []).append(message)
                     self._spawn_pump_task(self._serve_caps(module_id))
@@ -2389,6 +2527,9 @@ class ModuleSandbox:
                 process.kill()
             except ProcessLookupError:
                 pass
+        if process is not None and self.kernel_functions:
+            process.wait()
+            self._close_pipes(process)
         self._fail_waiters(module_id, error)
 
     async def _roundtrip(self, module_id: str, request: dict[str, Any], rid: int | None = None) -> dict[str, Any] | None:
@@ -2422,6 +2563,11 @@ class ModuleSandbox:
             self._waiters.get(module_id, {}).pop(rid, None)
 
     async def _write_reply(self, process: subprocess.Popen[bytes], reply: dict[str, Any]) -> None:
+        from relay.denylist import kernel_private
+        if kernel_private(reply):
+            if "cid" not in reply:
+                raise PermissionError("Private kernel channel")
+            reply = {"kind": reply.get("kind"), "cid": reply["cid"], "ok": False, "error": "Private kernel channel"}
         async with self._write_lock():
             def write() -> None:
                 if process.poll() is None and process.stdin is not None:
@@ -2443,7 +2589,13 @@ class ModuleSandbox:
             if cap_host is not None or name in ("$template", "$sys"):
                 try:
                     self._check_screen_call(module_id, rid)
-                    if name == "$sys":
+                    if name == "$extension":
+                        core = self.runtime.microkernel
+                        if core is None or (module_id, rid) not in self._respond_contexts:
+                            raise PermissionError("Unbound extension call")
+                        declared = core.manifest(module_id).extensions
+                        result = await core.graph.invoke(declared, payload["name"], payload["method"], payload["value"])
+                    elif name == "$sys":
                         op = payload.get("op")
                         if op in ("memory", "ram"):
                             result = getattr(self.runtime, "get_memory_usage", lambda: 0)()
@@ -2618,7 +2770,7 @@ class ModuleSandbox:
         if "screen" in payload:
             spec = payload["screen"]
             if isinstance(spec, dict):
-                spec = cast("dict[str, Any]", spec)
+                spec = cast(dict[str, Any], spec)
                 form_id = spec.get("form_id") or spec.get("id") or payload.get("form_id") or payload.get("id")
                 form_id_str = str(form_id) if form_id is not None else ""
                 if form_id_str.startswith("screen:"):
@@ -2790,6 +2942,15 @@ class ModuleSandbox:
 
         return handler
 
+    @staticmethod
+    def _close_pipes(process: subprocess.Popen[bytes]) -> None:
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
     def stop_module(self, module_id: str) -> bool:
         process = self._workers.get(module_id)
         pump = self._pumps.pop(module_id, None)
@@ -2801,7 +2962,10 @@ class ModuleSandbox:
         self._fail_waiters(module_id, SandboxError(f"sandbox worker stopped: {module_id}"))
         if process is not None and process.poll() is None:
             try:
-                process.terminate()
+                if self.kernel_functions:
+                    process.kill()
+                else:
+                    process.terminate()
                 process.wait(timeout=5)
             except Exception:
                 try:
@@ -2810,6 +2974,12 @@ class ModuleSandbox:
                 except Exception as exc:
                     log.error("sandbox stop failed for module %s: %s: %s", module_id, type(exc).__name__, exc)
                     return False
+        if process is not None:
+            self._close_pipes(process)
+        core = getattr(self.runtime, "microkernel", None)
+        if core is not None and not self.kernel_functions:
+            core.events.forget(module_id)
+        self._sdk.pop(module_id, None)
         self._module_defs.pop(module_id, None)
         self._module_deps.pop(module_id, None)
         self._module_requires.pop(module_id, None)
@@ -2916,6 +3086,9 @@ class ModuleSandbox:
                     p.wait(timeout=0.1)
                 except Exception:
                     pass
+
+            if p.poll() is not None:
+                self._close_pipes(p)
 
         try:
             loop = asyncio.get_running_loop()

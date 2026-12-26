@@ -13,6 +13,7 @@ import urllib.parse
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable
+from .setup import SUBPROCESS_ENV
 
 try:
     import hotaru as _hotaru_pkg
@@ -204,6 +205,7 @@ class HorizonTunnel:
                     stderr=asyncio.subprocess.STDOUT,
                     close_fds=True,
                     start_new_session=True,
+                    env={key: value for key, value in os.environ.items() if key in SUBPROCESS_ENV},
                 )
             except Exception as exc:
                 self.last_error = f"failed to spawn cloudflared: {exc}"

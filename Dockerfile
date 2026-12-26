@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     ffmpeg \
     nodejs \
+    chromium \
     npm \
     build-essential \
     ca-certificates \
@@ -21,13 +22,15 @@ RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock ./
 
-RUN uv pip install --system "goygram==2.0.0" "pillow>=12.2" "qrcode>=8.2" "rich>=13.7" "psutil>=6.1.0" "packaging>=24.2" "hatchling>=1.25" "hatch-vcs>=0.4"
+RUN uv export --locked --no-dev --no-emit-project -o /tmp/requirements.txt \
+    && uv pip install --system -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 
 COPY . .
 
 RUN uv pip install --system --no-deps -e .
 
-EXPOSE 8787
+RUN npm ci --no-audit --no-fund --prefix singularity
 
 VOLUME ["/app/sanctuary", "/app/observatory"]
 

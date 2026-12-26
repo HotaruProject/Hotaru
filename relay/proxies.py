@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 import asyncio
 import html
 import inspect
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Sequence, cast
+from typing import Any, Awaitable, Callable, cast
 
 from .caps import MT_BLOCKED, MT_BLOCKED_PREFIXES, normalize_method
 from .rpc import rpcname
@@ -652,10 +653,10 @@ class ForumHelper:
         if state is not None:
             stored_ids = state.get_setting("kernel-forum-topic-ids")
             if isinstance(stored_ids, list):
-                self._kernel_topic_ids.update(int(x) for x in cast("list[object]", stored_ids) if isinstance(x, (int, str)) and str(x).isdigit())
+                self._kernel_topic_ids.update(int(x) for x in cast(Iterable[object], stored_ids) if isinstance(x, (int, str)) and str(x).isdigit())
             stored_titles = state.get_setting("kernel-forum-topic-titles")
             if isinstance(stored_titles, list):
-                self._kernel_topic_titles.update(str(x) for x in cast("list[object]", stored_titles) if x)
+                self._kernel_topic_titles.update(str(x) for x in cast(Iterable[object], stored_titles) if x)
 
     def record_kernel_topic(self, topic_id: int | None = None, title: str | None = None) -> None:
         changed = False
@@ -1296,6 +1297,14 @@ class ForumHelper:
         return {"_": "inputChannel", "channel_id": raw, "access_hash": access_hash}
 
     async def _bot_ready(self, chat_id: int) -> bool:
+        manager = getattr(self._runtime, "inline", None)
+        ready = getattr(manager, "ready", None)
+        if ready is None or not ready.is_set():
+            return False
+        try:
+            self._bot_app()
+        except RuntimeError:
+            return False
         peer = await self._bot_resolve(chat_id)
         if peer is not None:
             return True
@@ -1323,7 +1332,8 @@ class ForumHelper:
             raise
 
     async def _send_once(self, chat_id: int, topic_id: int, text: str, *, rich: Any = None, reply_to: int | None = None) -> Any:
-        use_bot = await self._bot_ready(chat_id)
+        if not await self._bot_ready(chat_id):
+            raise RuntimeError("inline bot cannot send to the forum yet")
         data: dict[str, Any] = {"random_id": secrets.randbits(63)}
         if isinstance(rich, dict):
             data["message"] = ""
@@ -1337,11 +1347,8 @@ class ForumHelper:
         if reply_to is not None:
             reply["top_msg_id"] = int(topic_id)
         data["reply_to"] = reply
-        if use_bot:
-            data["peer"] = await self._bot_resolve(chat_id)
-            return await self._bot_call("messages.sendMessage", **data)
-        data["peer"] = chat_id
-        return await self._user_call("messages.sendMessage", **data)
+        data["peer"] = await self._bot_resolve(chat_id)
+        return await self._bot_call("messages.sendMessage", **data)
 
     def _media_document(self, up: dict[str, Any], file_name: str | None) -> dict[str, Any]:
         from relay.files import document
@@ -1366,20 +1373,17 @@ class ForumHelper:
             return await self._send_file_once(chat_id, topic_id, path, caption, file_name=file_name)
 
     async def _send_file_once(self, chat_id: int, topic_id: int, path: Any, caption: str, *, file_name: str | None = None) -> Any:
-        use_bot = await self._bot_ready(chat_id)
+        if not await self._bot_ready(chat_id):
+            raise RuntimeError("inline bot cannot send to the forum yet")
         from relay.files import put
-        host = self._bot_app() if use_bot else getattr(self._runtime, "app", None)
-        up = await put(host, path, file_name=file_name)
+        up = await put(self._bot_app(), path, file_name=file_name)
         media = self._media_document(up, file_name)
         plain, ents = to_entities(str(caption))
         data: dict[str, Any] = {"media": media, "message": plain, "random_id": secrets.randbits(63), "reply_to": {"_": "inputReplyToMessage", "reply_to_msg_id": int(topic_id)}}
         if ents:
             data["entities"] = ents
-        if use_bot:
-            data["peer"] = await self._bot_resolve(chat_id)
-            return await self._bot_call("messages.sendMedia", **data)
-        data["peer"] = chat_id
-        return await self._user_call("messages.sendMedia", **data)
+        data["peer"] = await self._bot_resolve(chat_id)
+        return await self._bot_call("messages.sendMedia", **data)
 
     async def edit(self, message_id: int, text: str, *, rich: Any = None, module_id: str | None = None) -> Any:
         is_kernel = bool(module_id and hasattr(self._runtime, "_is_kernel_module") and self._runtime._is_kernel_module(module_id))
@@ -1507,7 +1511,7 @@ class ForumHelper:
 
     async def delete_messages(self, message_ids: list[int], *, revoke: bool = True, module_id: str | None = None) -> Any:
         is_kernel = bool(module_id and hasattr(self._runtime, "_is_kernel_module") and self._runtime._is_kernel_module(module_id))
-        ids = [int(mid) for mid in cast("Sequence[object]", message_ids) if isinstance(mid, (int, str)) and str(mid).isdigit()]
+        ids = [int(mid) for mid in cast(Iterable[object], message_ids) if isinstance(mid, (int, str)) and str(mid).isdigit()]
         if not ids:
             return None
         if not is_kernel:
@@ -1807,16 +1811,22 @@ class UiHelper:
     def back(self, text: str | None = None, handler: Callable[[Any, Any], Any] | None = None, payload: Any = None) -> dict[str, str]:
         if not text:
             text = self._translate("common.back", "Back") if callable(self._translate) else "Back"
+        if handler is None:
+            raise ValueError("A button handler is required")
         return self.button(text, handler, payload)
 
     def confirm(self, text: str | None = None, handler: Callable[[Any, Any], Any] | None = None, payload: Any = None) -> dict[str, str]:
         if not text:
             text = self._translate("common.confirm", "Confirm") if callable(self._translate) else "Confirm"
+        if handler is None:
+            raise ValueError("A button handler is required")
         return self.button(text, handler, payload, style="success")
 
     def cancel(self, text: str | None = None, handler: Callable[[Any, Any], Any] | None = None, payload: Any = None) -> dict[str, str]:
         if not text:
             text = self._translate("common.cancel", "Cancel") if callable(self._translate) else "Cancel"
+        if handler is None:
+            raise ValueError("A button handler is required")
         return self.button(text, handler, payload, style="danger")
 
     def form(self, text: str, *rows: Any) -> dict[str, Any]:
