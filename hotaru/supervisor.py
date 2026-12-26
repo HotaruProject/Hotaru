@@ -48,8 +48,12 @@ class ConnectionRecovery:
     def _available(self) -> bool:
         reader = self.mt.reader_task
         writer = self.mt.wr
-        return bool(reader is not None and not reader.done() and writer is not None
-                    and not writer.is_closing() and self.mt.auth_ready.is_set())
+        if reader is None or reader.done() or writer is None or not self.mt.auth_ready.is_set():
+            return False
+        is_closing = getattr(writer, "is_closing", None)
+        if callable(is_closing):
+            return not is_closing()
+        return not getattr(writer, "closed", True)
 
     def _emit(self, event: str, level: str = "info", **fields: Any) -> None:
         if self.observatory is not None:
