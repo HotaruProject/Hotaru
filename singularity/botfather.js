@@ -339,8 +339,9 @@ async function main() {
   for await (const chunk of process.stdin) input += chunk;
   const request = JSON.parse(input);
   const { url, executablePath } = request;
-  const target = new URL(url);
-  if (target.protocol !== "https:" || !new URLSearchParams(target.hash.slice(1)).get("tgWebAppData")) {
+  const probe = request.operation === "probe";
+  const target = probe ? null : new URL(url);
+  if (!probe && (target.protocol !== "https:" || !new URLSearchParams(target.hash.slice(1)).get("tgWebAppData"))) {
     throw new Error("Invalid BotFather launch");
   }
 
@@ -353,6 +354,10 @@ async function main() {
   }
   try {
     const page = await browser.newPage({ viewport: { width: 420, height: 900 }, locale: "en-US" });
+    if (probe) {
+      process.stdout.write(JSON.stringify({ ready: true }));
+      return;
+    }
     await page.route("**/*", (route) => {
       const request = route.request();
       return request.isNavigationRequest() && request.frame() === page.mainFrame()
@@ -366,7 +371,7 @@ async function main() {
     try {
       await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 15_000 });
     } catch {
-      process.stdout.write(JSON.stringify({ browserUnavailable: true }));
+      process.stdout.write(JSON.stringify({ navigationFailed: true }));
       return;
     }
     const result = await performBotFatherOperation(page, request);

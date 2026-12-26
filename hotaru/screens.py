@@ -25,6 +25,7 @@ from goygram.errors import FloodWaitError, MessageIdInvalidError, MessageNotModi
 from goygram.sugar import extract_sent_message
 from relay.emoji import has_emoji, to_entities, to_rich
 from relay.firewall import module_scope, trusted_scope
+from relay.inline import BotFatherError
 from relay.rpc import delete_chat_msg
 
 from .callback_codec import open_callback, seal_callback
@@ -1093,7 +1094,7 @@ class ScreenEngine:
             try:
                 sent, nonce = await runtime.deliver_inline(source, text, self._bindable(form, gen, rows), rich=screen.rich, reply_to=reply_to)
             except Exception as exc:
-                if not screen.banner:
+                if isinstance(exc, BotFatherError) or not screen.banner:
                     raise
                 log.warning("screen banner failed for module %s: %s: %s", module_id, type(exc).__name__, exc)
                 if runtime.observatory is not None:
@@ -1104,6 +1105,10 @@ class ScreenEngine:
                 sent, nonce = await runtime.deliver_inline(source, text, self._bindable(form, gen, rows), rich=screen.rich, reply_to=reply_to)
         except Exception as exc:
             self.drop(form)
+            if isinstance(exc, BotFatherError) and respond and module_id in {"help", "info"} and screen.text:
+                log.warning("Showing %s without inline controls: %s", module_id, exc)
+                await respond(screen.text)
+                return None
             log.error("screen delivery failed for module %s: %s: %s", module_id, type(exc).__name__, exc)
             if runtime.observatory is not None:
                 runtime.observatory.emit("screens", "delivery_failed", module=module_id, error=type(exc).__name__, detail=str(exc))

@@ -33,6 +33,10 @@ class InlineError(RuntimeError):
     pass
 
 
+class BotFatherError(InlineError):
+    pass
+
+
 def _is_readonly_peer(value: Any) -> bool:
     from relay.denylist import is_readonly_peer
 
@@ -715,9 +719,9 @@ class InlineManager:
             with trusted_scope():
                 return await run_botfather(self.runtime.app, operation, **fields)
         except SetupError as exc:
-            raise InlineError(f"BotFather Mini App could not complete {operation} ({exc})") from None
+            raise BotFatherError(f"BotFather Mini App could not complete {operation} ({exc})") from None
         except OSError:
-            raise InlineError(f"BotFather Mini App could not launch {operation}") from None
+            raise BotFatherError(f"BotFather Mini App could not launch {operation}") from None
 
     async def acquire_serverless_token(self, bot_id: int) -> str:
         from singularity.setup import SetupError, run_botfather

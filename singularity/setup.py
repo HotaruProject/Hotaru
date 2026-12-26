@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import logging
 import re
 import shutil
 import tempfile
@@ -36,6 +37,7 @@ async def run_process(
 ) -> bytes:
     env = {key: value for key, value in os.environ.items() if key in SUBPROCESS_ENV}
     env["NO_COLOR"] = "1"
+    env["DEBIAN_FRONTEND"] = "noninteractive"
     if token:
         env["TGCLOUD_TOKEN"] = token
     proc = await asyncio.create_subprocess_exec(
@@ -102,7 +104,74 @@ async def _botfather_url(app: Any) -> str:
     return url
 
 
+_browser_lock = asyncio.Lock()
+_browser_cache: tuple[str, str | None] | None = None
+log = logging.getLogger(__name__)
+
+
+async def _probe_browser(node: str, path: str | None) -> bool:
+    try:
+        output = await run_process(
+            [node, str(PROJECT / "botfather.js")], PROJECT, "botfather_browser_probe_failed",
+            data=json.dumps({"operation": "probe", "executablePath": path}).encode(), timeout=25,
+        )
+        return json.loads(output) == {"ready": True}
+    except (OSError, ValueError, SetupError):
+        return False
+
+
+async def _provision_browser(node: str) -> str | None:
+    for name in ("chromium", "chromium-browser", "google-chrome"):
+        path = shutil.which(name)
+        if path and Path(path).resolve().name != "snap" and await _probe_browser(node, path):
+            return path
+    if await _probe_browser(node, None):
+        return None
+    root = hasattr(os, "geteuid") and os.geteuid() == 0
+    apt = shutil.which("apt-get") if root else None
+    log.warning("BotFather needs a working Chromium browser. Installing browser dependencies")
+    if root:
+        distro = Path("/etc/os-release")
+        debian = distro.is_file() and re.search(r'(?m)^ID="?debian"?$', distro.read_text())
+        commands = []
+        if apt and debian:
+            commands = [[apt, "update"], [apt, "install", "-y", "--no-install-recommends", "chromium"]]
+        elif apk := shutil.which("apk"):
+            commands = [[apk, "add", "--no-cache", "chromium"]]
+        elif dnf := shutil.which("dnf"):
+            commands = [[dnf, "install", "-y", "chromium"]]
+        if commands:
+            try:
+                for command in commands:
+                    await run_process(command, PROJECT, "botfather_system_chromium_install_failed", timeout=420)
+                path = shutil.which("chromium") or shutil.which("chromium-browser")
+                if path and await _probe_browser(node, path):
+                    return path
+            except (SetupError, OSError):
+                log.warning("System Chromium installation failed, trying Playwright")
+    cli = str(PROJECT / "node_modules" / "playwright" / "cli.js")
+    if apt:
+        await run_process([node, cli, "install-deps", "chromium"], PROJECT,
+                          "botfather_browser_dependencies_failed", timeout=420)
+        if await _probe_browser(node, None):
+            return None
+    await run_process([node, cli, "install", "chromium", "--only-shell"], PROJECT,
+                      "botfather_browser_download_failed", timeout=300)
+    if not await _probe_browser(node, None):
+        raise SetupError("botfather_browser_launch_failed: install system Chromium and its shared libraries")
+    return None
+
+
+async def _prepare_browser(node: str) -> str | None:
+    global _browser_cache
+    async with _browser_lock:
+        if _browser_cache is None or _browser_cache[0] != node:
+            _browser_cache = node, await _provision_browser(node)
+        return _browser_cache[1]
+
+
 async def run_botfather(app: Any, operation: str, **fields: Any) -> Any:
+    global _browser_cache
     await _install_dependencies(PROJECT, "playwright")
     node = shutil.which("node")
     if not node:
@@ -114,23 +183,7 @@ async def run_botfather(app: Any, operation: str, **fields: Any) -> Any:
         if not bundled_node.is_file():
             raise SetupError("botfather_requires_node_20")
         node = str(bundled_node)
-    browser = None
-    for name in ("chromium", "chromium-browser", "google-chrome"):
-        path = shutil.which(name)
-        if path and Path(path).resolve().name != "snap":
-            try:
-                await run_process([path, "--version"], PROJECT, "botfather_browser_unavailable", timeout=5)
-            except (SetupError, OSError):
-                continue
-            browser = path
-            break
-    async def install_browser() -> None:
-        await run_process(
-            [node, str(PROJECT / "node_modules" / "playwright" / "cli.js"), "install", "chromium", "--only-shell"],
-            PROJECT, "botfather_browser_unavailable", timeout=180,
-        )
-    if not browser:
-        await install_browser()
+    browser = await _prepare_browser(node)
     try:
         url = await asyncio.wait_for(_botfather_url(app), timeout=20)
     except SetupError:
@@ -149,11 +202,11 @@ async def run_botfather(app: Any, operation: str, **fields: Any) -> Any:
             raise SetupError(f"botfather_{operation}_invalid_response") from None
 
     result = await perform(browser)
-    if result == {"browserUnavailable": True} and browser:
-        await install_browser()
-        result = await perform(None)
     if result == {"browserUnavailable": True}:
-        raise SetupError("botfather_browser_unavailable")
+        _browser_cache = None
+        raise SetupError("botfather_browser_launch_failed")
+    if result == {"navigationFailed": True}:
+        raise SetupError("botfather_webview_navigation_failed")
     return result
 
 
