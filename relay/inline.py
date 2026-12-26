@@ -29,6 +29,30 @@ BOT_DESCRIPTION = "Hotaru Userbot - security-first modular Telegram userbot with
 WARM_DEADLINE_SECONDS = 120.0
 
 
+_NAME_STARTS = (
+    "aero", "aki", "astra", "aura", "azure", "ciel", "cleo", "dawn", "echo", "ember",
+    "faye", "fern", "flux", "halo", "iris", "jade", "kiri", "koi", "lark", "luma",
+    "luna", "lyra", "mika", "mint", "mira", "nami", "nix", "noa", "nova", "onyx",
+    "opal", "ori", "pico", "rune", "sage", "sora", "tala", "vale", "vex", "yuki", "zen",
+)
+_NAME_ENDS = (
+    "arc", "ash", "bay", "bee", "dew", "dot", "elf", "fin", "fox", "gem", "glow",
+    "ink", "ivy", "jay", "kit", "leaf", "lux", "mist", "moon", "moth", "oak", "owl",
+    "ray", "sky", "snow", "star", "sun", "tide", "wave", "wisp", "wren",
+)
+_NAME_PATTERNS = ("{start}{end}", "{end}{start}", "{start}_{end}", "{end}_{start}")
+
+
+def _random_bot_username(collisions: int) -> str:
+    start = secrets.choice(_NAME_STARTS)
+    end = secrets.choice(_NAME_ENDS)
+    stem = secrets.choice(_NAME_PATTERNS).format(start=start, end=end)
+    if collisions >= 5:
+        suffix = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(min(collisions // 5, 6)))
+        stem += suffix
+    return f"{stem}bot"
+
+
 class InlineError(RuntimeError):
     pass
 
@@ -1217,14 +1241,18 @@ class InlineManager:
         wanted = self._wanted_username()
         pending = state.get_setting("inline-bot-creation-pending") if state is not None else None
         username = pending if isinstance(pending, str) and USERNAME_RE.fullmatch(pending) else wanted
-        if not username:
-            username = f"hotaru_{secrets.token_hex(5)}bot"
-        if state is not None:
-            state.set_setting("inline-bot-creation-pending", username)
-        result = await self._botfather("create", username=username, name=self.bot_name[:64])
-        if isinstance(result, dict) and cast(dict[str, Any], result).get("unavailable") is True:
-            raise InlineError("inline bot username is unavailable")
-        return await self._botfather_info(result, username)
+        tried: set[str] = set()
+        while True:
+            while not username or username.casefold() in tried:
+                username = _random_bot_username(len(tried))
+            tried.add(username.casefold())
+            if state is not None:
+                state.set_setting("inline-bot-creation-pending", username)
+            result = await self._botfather("create", username=username, name=self.bot_name[:64])
+            if not isinstance(result, dict) or result.get("unavailable") is not True:
+                return await self._botfather_info(result, username)
+            # Keep the pending name on uncertain failures so recovery can find it.
+            username = ""
 
     async def start(self) -> None:
         async with self._start_lock:

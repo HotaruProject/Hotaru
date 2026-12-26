@@ -47,6 +47,8 @@ Telegram Serverless hosts Singularity on Hotaru’s existing inline bot. Hotaru 
 
 Hotaru opens the official @BotFather Mini App through the existing Telegram session. It finds or creates the inline bot, reads its Bot API token and configures inline mode and feedback without sending chat commands to BotFather. The same Mini App provides the Serverless CLI token, which Hotaru verifies against the inline bot and saves in encrypted state. It then builds and deploys the dashboard without asking for a token or URL. Run `.dash` to open it. Telegram must have granted Serverless access to the bot.
 
+On first setup, leave the inline bot username blank to generate a short name. If BotFather says a name is taken, Hotaru tries another and verifies the bot it creates.
+
 Dashboard setup uses Node.js 20+ and Chromium. Docker includes Chromium. On other installs Hotaru uses an installed Chromium or downloads Playwright's browser on first setup. The deployment keeps the bot's MTProto update transport and only publishes the dashboard.
 
 ### Encrypted master vault

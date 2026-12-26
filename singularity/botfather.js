@@ -107,7 +107,7 @@ async function createBot(page, username, name) {
     .or(page.getByPlaceholder(/^(Bot )?(Name|Display name)$/i)).filter({ visible: true });
   await nameField.fill(name);
   await usernameField.fill(username);
-  const unavailable = page.getByText(/^(?:(?:This |Bot )?Username is|Username has already been|[\w]+ is) (?:unavailable|taken|occupied)[.!]?$/i)
+  const unavailable = page.getByText(/^(?:(?:This |Bot )?Username is|Username has already been|[\w]+ is) (?:unavailable|taken|occupied)[.!]?$|^(?:Sorry, )?this username is already taken[.!]?$/i)
     .filter({ visible: true });
   const available = control(page, new RegExp(`^${username} is available[.!]?$`, "i"));
   const action = /^(Create( (new )?bot)?|Done|Continue)$/i;
@@ -231,9 +231,10 @@ export async function readBotFatherToken(page, username, requestAccess = false) 
   await selectBot(page, username);
   await openSection(page, /^Serverless$/i);
 
-  const cli = page.getByText(/^CLI Access$/i);
+  const cli = control(page, /^CLI Access$/i);
   const enable = page.getByText(/^(Enable|Turn On)( Serverless)?$/i)
-    .or(page.getByRole("switch", { checked: false }));
+    .or(page.getByRole("switch", { checked: false }))
+    .or(page.locator('[data-field="cloud"]').filter({ visible: true }));
   const unavailable = page.getByText(/^(Get|Request) access( to Serverless)?$/i);
   const waitlisted = control(page, /^You(?:'|’)re on the waitlist$/i);
   await cli.or(enable).or(unavailable).or(waitlisted).filter({ visible: true }).first().waitFor({ timeout: 8_000 });
