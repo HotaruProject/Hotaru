@@ -7,6 +7,7 @@ import itertools
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -1977,6 +1978,11 @@ class ModuleSandbox:
         sandbox_base = self._sandbox_base
         nproc = self.nproc
         deps_path = deps
+        media_tools = {
+            name: path
+            for name in ("ffmpeg", "ffprobe")
+            if (path := shutil.which(name, path="/usr/bin:/bin"))
+        }
 
         def preexec() -> None:
             import ctypes
@@ -2042,6 +2048,9 @@ class ModuleSandbox:
                 mount(src.encode(), dst_abs.encode(), None, remount_flags)
 
             bind_ro(python_path, "/usr/bin/python3", False)
+            # Match the system tools exposed to module shell jobs.
+            for name, path in media_tools.items():
+                bind_ro(path, f"/usr/bin/{name}", False)
             bind_ro(stdlib_path, stdlib_dst, True)
             if deps_path:
                 bind_ro(deps_path, "/opt/pkgs", True)
