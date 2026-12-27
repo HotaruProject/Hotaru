@@ -321,7 +321,7 @@ async def act(ctx: Any, nav: Any) -> Any:
                     manager.unregister(number)
                     return _list(ctx, nav.actor, page).with_notice(ui.t('result', n=number, status=ui.t('status.removed')))
             except AccountError as exc:
-                note = '⚠️ ' + ui.error(exc)
+                note = ui.error(exc)
     return _detail(ctx, nav.actor, number, page, note)
 
 
@@ -445,7 +445,7 @@ def login_value(ctx: Any, nav: Any) -> Any:
         return login.t('error.no_permission')
     value, error = login.validate(str(nav.value or ''))
     if error:
-        return login.ask_screen(login.step, login.prompt).with_notice('⚠️ ' + html.escape(error, quote=False))
+        return login.ask_screen(login.step, login.prompt).with_notice(html.escape(error, quote=False))
     login.value.set_result(value)
     return login.checking_screen()
 

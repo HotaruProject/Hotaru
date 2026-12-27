@@ -72,7 +72,7 @@ def _webapp_button(ctx: Any) -> Optional[Any]:
     svc = getattr(runtime, "singularity", None)
     if svc is None or not svc.is_running or not svc.webapp_link:
         return None
-    return k.url(ctx.t("kernel.genesis.btn_webapp", "🌐 Open WebApp"), svc.webapp_link)
+    return k.url(ctx.t("kernel.genesis.btn_webapp", "Open WebApp"), svc.webapp_link, icon="open")
 
 
 
@@ -118,9 +118,9 @@ def home(ctx: Any, nav: Any = None) -> Any:
         f'<tg-emoji emoji-id="5258514780469075716">📂</tg-emoji> <b>{_escape(ctx.t("kernel.genesis.backups", "Backups"))}:</b> <code>{backups_hours}h</code> ({backups_status})\n'
     )
     rows: List[List[Any]] = [
-        [k.primary(ctx.t("kernel.genesis.start_wizard", "🚀 Start Setup Wizard"), step_lang)],
-        [k.button(ctx.t("kernel.genesis.btn_language", "🌐 Language"), step_lang), k.button(ctx.t("kernel.genesis.btn_logs", "📔 Log Level"), step_logs)],
-        [k.button(ctx.t("kernel.genesis.btn_backups", "📂 Backups"), step_backups)],
+        [k.primary(ctx.t("kernel.genesis.start_wizard", "Start Setup Wizard"), step_lang, icon="bolt")],
+        [k.button(ctx.t("kernel.genesis.btn_language", "Language"), step_lang, icon="translate"), k.button(ctx.t("kernel.genesis.btn_logs", "Log Level"), step_logs, icon="file")],
+        [k.button(ctx.t("kernel.genesis.btn_backups", "Backups"), step_backups, icon="folder")],
     ]
     wb = _webapp_button(ctx)
     if wb:
@@ -163,7 +163,7 @@ async def apply_lang(ctx: Any, nav: Any) -> Any:
         runtime.set_language(code)
     meta = ctx.i18n.get_meta(code) if hasattr(ctx, "i18n") and hasattr(ctx.i18n, "get_meta") else {"name_native": code}
     screen = step_lang(ctx, nav)
-    screen.toast = f"✅ {meta.get('name_native', code)}"
+    screen.toast = str(meta.get("name_native", code))
     return screen
 
 
@@ -212,12 +212,12 @@ def step_backups(ctx: Any, nav: Any = None) -> Any:
     for h in intervals:
         is_selected = (h == current_hours)
         buttons.append(k.button(k.radio(f"{h}h", is_selected), apply_backup_hours, style="success" if is_selected else None, hours=h))
-    status_label = f"✅ {ctx.t('kernel.backups.enabled')}" if enabled else f"❌ {ctx.t('kernel.backups.disabled')}"
+    status_label = ctx.t("kernel.backups.enabled" if enabled else "kernel.backups.disabled")
     status_style = "success" if enabled else "danger"
     rows = [
         [k.button(status_label, toggle_backup, style=status_style)],
         buttons,
-        [k.back(step_logs), k.primary(ctx.t("kernel.genesis.btn_complete", "Complete Setup ✅"), step_finish)],
+        [k.back(step_logs), k.primary(ctx.t("kernel.genesis.btn_complete", "Complete Setup"), step_finish, icon="check")],
         [k.close()],
     ]
     text = (

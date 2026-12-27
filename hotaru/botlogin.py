@@ -158,7 +158,7 @@ class EchoBot:
     @staticmethod
     def _keys() -> dict[str, Any]:
         rows = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["<", "0", "ok"]]
-        labels = {"<": "⌫", "ok": "✅"}
+        labels = {"<": "⌫", "ok": "OK"}
         return {"inline_keyboard": [[{"text": labels.get(key, key), "callback_data": "kp:" + key} for key in row] for row in rows]}
 
     @staticmethod

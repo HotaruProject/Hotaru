@@ -357,13 +357,13 @@ def _notify_text(ctx: Any, current: str, latest: str, changelog: list[str]) -> s
 
 def _offer(ctx: Any, text: str, latest: str) -> Any:
     k = ctx.screens
-    btn_update = f'⚡ {ctx.t("kernel.updater.button_update")}'
-    btn_ignore = f'✕ {ctx.t("kernel.updater.button_ignore")}'
+    btn_update = ctx.t("kernel.updater.button_update")
+    btn_ignore = ctx.t("kernel.updater.button_ignore")
     return k.screen(
         text,
         [[
-            k.primary(btn_update, update_now),
-            k.button(btn_ignore, skip_update, commit=latest),
+            k.primary(btn_update, update_now, icon="bolt"),
+            k.button(btn_ignore, skip_update, icon="close", commit=latest),
         ]],
         rich=True,
     )

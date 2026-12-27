@@ -735,9 +735,13 @@ class Bundle:
                 folder = Path(tmp)
                 reqs = folder / "requirements.txt"
                 reqs.write_text("\n".join(self.requirements) + "\n")
+                uv = shutil.which("uv")
+                if not uv:
+                    # The installer puts uv here, outside the default systemd PATH.
+                    uv = shutil.which("uv", path=str(Path.home() / ".local" / "bin"))
                 cmd = (
-                    ["uv", "pip", "install", "--no-build", "--python", sys.executable]
-                    if shutil.which("uv")
+                    [uv, "pip", "install", "--no-build", "--python", sys.executable]
+                    if uv
                     else [sys.executable, "-m", "pip", "install", "--only-binary=:all:"]
                 )
                 if (self.root / "wheels").is_dir():

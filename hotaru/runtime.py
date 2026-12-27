@@ -1319,7 +1319,7 @@ class Runtime:
             shown = value.strip() or placeholder or "OK"
             if getattr(request[2], "_hotaru_input_secret", False):
                 shown = self.t("ui.input_send_secret", count=len(value.strip()))
-            result = InlineObj.article(secrets.token_urlsafe(8), shown, "🔄", description=shown, parse_mode="HTML")
+            result = InlineObj.article(secrets.token_urlsafe(8), shown, "\u200b", description=shown, parse_mode="HTML")
             await answer_tl(query, results=[result], cache_time=0, is_personal=True)
             return
         if text.startswith("hotaru-form:"):

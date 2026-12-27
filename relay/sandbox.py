@@ -1066,14 +1066,11 @@ class _ScreensProxy:
         row.append(self.close())
         return [row]
 
-    @staticmethod
-    def icon(name):
-        icons = {
-            "search": "🔎", "settings": "⚙️", "info": "ℹ️", "help": "📖",
-            "back": "«", "close": "✖️", "check": "✅", "cross": "❌",
-            "module": "🧩", "text": "📝", "lock": "🔒", "shield": "🛡",
-        }
-        return icons.get(name, "")
+    icons = {}
+
+    @classmethod
+    def icon(cls, name):
+        return cls.icons.get(name, "")
 
     @staticmethod
     def badge(text, style=None, *, icon=None):
@@ -1434,6 +1431,7 @@ def main():
     exec(compile(cfg.get("denylist_source", ""), "hotaru_denylist", "exec"), denylist.__dict__, denylist.__dict__)
     context_ns = {"__name__": "_hotaru_shared.context", "__package__": package.__name__}
     exec(compile(cfg["context_source"], "hotaru_context", "exec"), context_ns, context_ns)
+    _ScreensProxy.icons = cfg["screen_icons"]
     SandboxContext.__bases__ = (context_ns["ContextOperations"],)
     translation_ns = {}
     exec(compile(cfg["translation_source"], "hotaru_translation", "exec"), translation_ns, translation_ns)
@@ -2117,7 +2115,10 @@ class ModuleSandbox:
             namespaces = self._namespaces
         deps = self._module_deps.get(module_id)
         workspace = self.workspace(module_id, namespaces=namespaces)
+        from hotaru.screens import _ICONS
+
         hello: dict[str, Any] = {
+            "screen_icons": {**_ICONS, "help": _ICONS["book"], "cross": _ICONS["close"], "shield": _ICONS["lock"]},
             "kernel_functions": self.kernel_functions,
             "sdk": self._sdk[module_id].info if module_id in self._sdk else None,
             "module_id": module_id,

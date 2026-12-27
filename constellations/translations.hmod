@@ -112,7 +112,7 @@ def select(ctx: Any, nav: Any) -> Any:
         ctx.runtime.set_language(language)
     screen = custom_menu(ctx) if origin == "custom" else home(ctx)
     meta = _lang_meta(ctx, language)
-    screen.toast = f"✅ {meta['name_native']}"
+    screen.toast = meta["name_native"]
     return screen
 
 

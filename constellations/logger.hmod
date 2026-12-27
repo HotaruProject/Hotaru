@@ -251,7 +251,7 @@ async def set_level_screen(ctx: Any, nav: Any) -> Any:
         canonical = "warn" if level == "warning" else "fatal" if level == "critical" else level
         ctx.config.set("level", canonical)
     screen = level_menu(ctx, nav)
-    screen.toast = f"✅ {level.upper()}"
+    screen.toast = level.upper()
     return screen
 
 
@@ -355,7 +355,7 @@ async def _export_logs(ctx: Any, level: str = "debug", count: int = 60, componen
         caption = f'<tg-emoji emoji-id="5257965174979042426">📝</tg-emoji> <b>{html.escape(ctx.t("kernel.logger.logs_caption", count=len(entries), level=level.upper()), quote=False)}</b>'
         if nav is not None:
             await _edit_logs_file(ctx, nav, raw_path, caption)
-            await nav.answer(f"✅ {level.upper()}")
+            await nav.answer(level.upper())
         else:
             await ctx.respond_file(raw_path, caption, file_name="hotaru-logs.txt", mime_type="text/plain")
         _emit(ctx, "logs_delivered", count=len(entries))
