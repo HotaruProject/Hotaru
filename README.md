@@ -73,6 +73,8 @@ A single Hotaru instance can run multiple accounts concurrently. The supervisor 
 
 ## Installation
 
+The installer provisions FFmpeg and ffprobe through the system package manager. On Linux, if the system pair is unavailable, an administrator can put a trusted, self-contained pair named `ffmpeg` and `ffprobe` in `/opt/hotaru-media`. The binaries and directory must be owned by root and writable only by root. Hotaru mounts the tools read-only. Running them still requires the module’s shell capability.
+
 Run the interactive installer:
 
 ```bash

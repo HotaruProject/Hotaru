@@ -7,7 +7,6 @@ import itertools
 import json
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import sysconfig
@@ -24,6 +23,7 @@ from . import context as _context
 from . import translation as _translation
 from . import denylist as _denylist
 from relay.firewall import module_scope, trusted_scope
+from relay.media_tools import MEDIA_BIN, media_tools
 from hotaru.observatory import scrub_text
 
 _CONTEXT_SOURCE = Path(_context.__file__).read_text(encoding="utf-8")
@@ -1978,11 +1978,7 @@ class ModuleSandbox:
         sandbox_base = self._sandbox_base
         nproc = self.nproc
         deps_path = deps
-        media_tools = {
-            name: path
-            for name in ("ffmpeg", "ffprobe")
-            if (path := shutil.which(name, path="/usr/bin:/bin"))
-        }
+        media = media_tools()
 
         def preexec() -> None:
             import ctypes
@@ -2049,8 +2045,8 @@ class ModuleSandbox:
 
             bind_ro(python_path, "/usr/bin/python3", False)
             # Match the system tools exposed to module shell jobs.
-            for name, path in media_tools.items():
-                bind_ro(path, f"/usr/bin/{name}", False)
+            for target, path in media.items():
+                bind_ro(path, target, False)
             bind_ro(stdlib_path, stdlib_dst, True)
             if deps_path:
                 bind_ro(deps_path, "/opt/pkgs", True)
@@ -2163,7 +2159,7 @@ class ModuleSandbox:
         }
         if namespaces:
             argv = ["/usr/bin/python3", "-s", "-c", WORKER_SOURCE]
-            env = {"PATH": "/usr/bin:/bin", "HOME": str(workspace), "TMPDIR": str(workspace), "PYTHONPATH": "/opt/pkgs" if deps else "", "PYTHONHOME": "/opt/py", **cli_config}
+            env = {"PATH": f"/usr/bin:/bin:{MEDIA_BIN}", "HOME": str(workspace), "TMPDIR": str(workspace), "PYTHONPATH": "/opt/pkgs" if deps else "", "PYTHONHOME": "/opt/py", **cli_config}
             cwd = "/"
         else:
             argv = [self._python, "-s", "-S", "-c", WORKER_SOURCE]

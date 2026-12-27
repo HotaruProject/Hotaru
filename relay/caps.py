@@ -766,6 +766,8 @@ class CapabilityHost:
             env.update({key: os.environ[key] for key in ("SystemRoot", "COMSPEC", "PATHEXT") if key in os.environ})
         preexec = None
         if os.name != "nt":
+            from .media_tools import MEDIA_BIN
+            env["PATH"] = MEDIA_BIN + os.pathsep + env["PATH"]
             net_blocked = not self._allowed(module_id, "net")
             preexec = lambda: Job.jail_preexec(str(workspace), net_blocked)
         try:

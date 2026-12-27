@@ -163,6 +163,18 @@ run_cmd() {
     fi
 }
 
+verify_media_tools() {
+    if command -v ffmpeg &>/dev/null && command -v ffprobe &>/dev/null; then
+        return
+    fi
+    if ! is_termux && command -v apt-get &>/dev/null; then
+        run_cmd apt-get install -y --no-install-recommends ffmpeg || true
+    fi
+    if ! command -v ffmpeg &>/dev/null || ! command -v ffprobe &>/dev/null; then
+        step_warn "FFmpeg tools are incomplete. Install ffmpeg and ffprobe or provide a trusted pair in /opt/hotaru-media."
+    fi
+}
+
 install_host_packages() {
     step_info "Detecting system package manager (scanning 60+ package managers)..."
 
@@ -171,6 +183,7 @@ install_host_packages() {
         pkg update -y >/dev/null 2>&1 || true
         pkg install -y git curl ffmpeg python python-pip nodejs-lts clang make libffi openssl libcrypt >/dev/null 2>&1 || \
             pkg install -y git curl ffmpeg python nodejs clang make || true
+        verify_media_tools
         step_done "Termux packages installed."
         return 0
     fi
@@ -434,6 +447,7 @@ install_host_packages() {
         PM_FOUND=true
     fi
 
+    verify_media_tools
     if [ "$PM_FOUND" = true ]; then
         step_done "Package manager processed successfully."
     else

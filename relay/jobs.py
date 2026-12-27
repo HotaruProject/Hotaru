@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 from aiohttp.abc import AbstractResolver
 
 from .denylist import BLOCKED_HOSTS
+from .media_tools import MEDIA_BIN, media_tools
 from .netproxy import NetPolicy, ProxySpec
 
 
@@ -147,6 +148,9 @@ class Job:
         newroot = tempfile.mkdtemp(prefix="jail.", dir=SANDBOX_BASE)
         mount(b"tmpfs", newroot.encode(), b"tmpfs", MS_NOSUID, b"mode=0755")
         bind_ro("/usr/bin", "/usr/bin")
+        for target, path in media_tools().items():
+            if target.startswith(MEDIA_BIN + "/"):
+                bind_ro(path, target)
         bind_ro("/usr/lib", "/usr/lib")
         if os.path.isdir("/usr/lib64"):
             bind_ro("/usr/lib64", "/usr/lib64")
@@ -400,6 +404,8 @@ class Job:
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.workspace), "LANG": "C.UTF-8"}
         if os.name == "nt":
             env.update({key: os.environ[key] for key in ("SystemRoot", "COMSPEC", "PATHEXT") if key in os.environ})
+        if os.name != "nt":
+            env["PATH"] = MEDIA_BIN + os.pathsep + env["PATH"]
         supplied_env: object = data.get("env", {})
         if not isinstance(supplied_env, dict):
             raise ValueError("shell env requires a mapping")
