@@ -181,3 +181,37 @@ class ReviewTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await self.host._modules_many("catalog", {"urls":[urls[1],"https://example.org/same"]},7)
             self.assertEqual(self.rt.activate_module.await_count,2)
+
+    async def test_hundred(self):
+        from unittest.mock import patch
+        from threading import Barrier
+        urls = [f"https://example.org/{i}" for i in range(100)]
+        barrier = Barrier(100, timeout=8)
+        def fetch(url, **kwargs):
+            n = urls.index(url)
+            barrier.wait()
+            return ("HOTARU={'id':'module_number_%s','version':'1.0.0','commands':['command%s'],'capabilities':['state','net']}\nasync def command_command%s(ctx, invocation): pass\n" % (n,n,n)).encode()
+        async def invoke(*args, nav, **kwargs):
+            self.rt.sandbox._screen_calls["catalog", 7] = (self.active, nav, nav.form.gen)
+            self.result = await self.host._modules_many("catalog", {"urls":urls,"edit":True},7)
+            self.rt.sandbox._check_screen_call("catalog",7)
+            return {"text":"done","rows":[]}
+        self.rt.sandbox.call = invoke
+        self.engine.register("caps_page", self.rt._caps_page)
+        with self.assertRaises(ValueError):
+            await self.host._modules_many("catalog", {"urls":urls+["https://example.org/100"]},7)
+        with patch("hotaru.modules.fetch_url_content",fetch):
+            await self.engine.render(self.form, Screen("catalog", [[{"text":"all","k":"go","f":"install"}]]))
+            async with asyncio.timeout(15):
+                await self.engine.dispatch_transport(self.press(0))
+                self.assertIn("module_number_0",self.form.text)
+                job, = self.engine.interactions
+                original = self.press(0)
+                await self.engine.dispatch_transport(self.press(2))
+                self.assertNotIn("module_number_0",self.form.text)
+                await self.engine.dispatch_transport(original)
+                self.rt.activate_module.assert_not_awaited()
+                await self.engine.dispatch_transport(self.press(0))
+                await job
+                self.assertEqual(self.rt.activate_module.await_count,100)
+                self.assertEqual(self.result["action"],"loaded")

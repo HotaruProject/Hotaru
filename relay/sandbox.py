@@ -2364,6 +2364,11 @@ class ModuleSandbox:
             raise SandboxError(f"sandbox call failed: {detail}", trace)
         return result.get("result")
 
+    def refresh_screen_call(self, request: tuple[str, int], generation: int) -> None:
+        binding = self._screen_calls.get(request)
+        if binding is not None:
+            self._screen_calls[request] = (binding[0], binding[1], generation)
+
     def _check_screen_call(self, module_id: str, rid: Any) -> None:
         binding = self._screen_calls.get((module_id, rid))
         if binding is None:

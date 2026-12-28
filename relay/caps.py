@@ -1477,7 +1477,7 @@ class CapabilityHost:
         if len(set(urls)) != len(urls):
             raise ValueError("Duplicate module URL")
         rt = self.runtime
-        gate = asyncio.Semaphore(6)
+        gate = asyncio.Semaphore(100)
         async def prepare(url: str) -> Any:
             async with gate:
                 return await rt.prepare_module(url)
@@ -1550,11 +1550,27 @@ class CapabilityHost:
                     if manifest.extensions:
                         details.append(str(manifest.extensions))
                     lines.append(f"<b>{html.escape(manifest.module_id)}</b> {html.escape(str(manifest.version))} · {html.escape(' · '.join(details))}")
-                card = "<br>".join(lines)
-                if len(card.encode("utf-16-le")) > 7900:
-                    raise ValueError("Permission list too long. Split the collection.")
-                buttons = [[screens.kernel_button(runtime.t("common.confirm"), "caps_confirm", style="success"),
-                            screens.kernel_button(runtime.t("common.cancel"), "caps_cancel", style="danger")]]
+                groups: list[list[str]] = [[]]
+                for line in lines[1:]:
+                    if len(line.encode("utf-16-le")) > 6600:
+                        raise ValueError("Permission list too long for one module")
+                    if len("<br>".join([*groups[-1], line]).encode("utf-16-le")) > 6600:
+                        groups.append([])
+                    groups[-1].append(line)
+                pages: list[Screen] = []
+                for index, group in enumerate(groups):
+                    count = len(groups)
+                    header = lines[0] + (f" · {index+1}/{count}" if count > 1 else "")
+                    args = {"review": token, "module": module_id}
+                    controls = [[screens.kernel_button(f"{runtime.t('common.confirm')} · {len(batch)}", "caps_confirm", style="success", **args),
+                                 screens.kernel_button(runtime.t("common.cancel"), "caps_cancel", style="danger", **args)]]
+                    if count > 1:
+                        controls.append([screens.kernel_button(label, "caps_page", page=page, **args)
+                                         for label, page in (("‹", index-1), ("›", index+1)) if 0 <= page < count])
+                    pages.append(Screen("<br>".join([header, *group]), controls))
+                review.pages = tuple(pages)
+                review.request = (caller, rid) if rid is not None else None
+                screen = pages[0]
             else:
                 rendered = await runtime._render_caps_screen(
                     module_id, candidate.manifest, candidate.source, target, 0,
@@ -1563,10 +1579,10 @@ class CapabilityHost:
                 if not isinstance(rendered, tuple):
                     raise PermissionError("Owner review unavailable")
                 card, buttons = cast(tuple[str, list[list[dict[str, Any]]]], rendered)
-            for row in buttons:
-                for button in row:
-                    button["a"] = {"review": token, "module": module_id}
-            screen = Screen(card, buttons)
+                for row in buttons:
+                    for button in row:
+                        button["a"] = {"review": token, "module": module_id}
+                screen = Screen(card, buttons)
             if form is not None:
                 review.form = form
                 review.generation = (form.gen + 1) & 0xFFFF

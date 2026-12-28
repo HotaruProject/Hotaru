@@ -1425,7 +1425,7 @@ class ScreenEngine:
         guard: Any = self.lock(form)
         if form.gen == gen and 0 <= index < len(form.actions):
             selected = form.actions[index]
-            if selected.get("m") == _kernel and selected.get("f") in ("caps_confirm", "caps_cancel"):
+            if selected.get("m") == _kernel and selected.get("f") in ("caps_confirm", "caps_cancel", "caps_page"):
                 token = cast(dict[str, Any], selected.get("a") or {}).get("review")
                 review = getattr(self.runtime, "_module_reviews", {}).get(token) if isinstance(token, str) else None
                 if review is not None and review.form is form and review.generation == gen:

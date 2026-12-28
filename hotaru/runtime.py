@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial as bind_download
 import gc
 import hashlib
 import html
@@ -117,6 +120,9 @@ class FormRecord:
         self.options = options
 
 
+_downloads = ThreadPoolExecutor(max_workers=100, thread_name_prefix="hotaru-download")
+
+
 @dataclass
 class ModuleReview:
     module_id: str
@@ -124,6 +130,8 @@ class ModuleReview:
     form: Any = None
     generation: int = -1
     members: tuple[str, ...] = ()
+    pages: tuple[Screen, ...] = ()
+    request: tuple[str, int] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -307,6 +315,7 @@ class Runtime:
         self.cap_host = CapabilityHost(self)
         self.context_factory.cap_host = self.cap_host
         self.context_factory.callback_router = self.callbacks
+        self.screens.register("caps_page", self._caps_page)
         self.screens.register("caps_confirm", self._caps_confirm)
         self.screens.register("caps_cancel", self._caps_cancel)
         self.callbacks.register("restore_confirm", self._restore_confirm)
@@ -2174,7 +2183,8 @@ class Runtime:
             if isinstance(source, str) and source.startswith(("https://", "http://")):
                 from .modules import fetch_url_content
                 download = Path(candidate_dir) / "download.hmod"
-                data = await asyncio.to_thread(fetch_url_content, source, max_bytes=self.stager.loader.max_bytes, package_path=download)
+                fetch = bind_download(fetch_url_content, source, max_bytes=self.stager.loader.max_bytes, package_path=download)
+                data = await asyncio.get_running_loop().run_in_executor(_downloads, contextvars.copy_context().run, fetch)
                 source = download if download.exists() else data.decode("utf-8")
                 if isinstance(source, str) and not is_document(source) and not source.lstrip().startswith("HOTARU") and "\n" not in source:
                     raise ValueError("Invalid module source")
@@ -2611,6 +2621,21 @@ class Runtime:
                 ],
             ],
         )
+
+    async def _caps_page(self, nav: Any) -> None:
+        review = self._module_reviews.get(nav.arg("review"))
+        page = nav.arg("page")
+        owner = getattr(self.kernel, "owner_id", None)
+        if (not owner or owner != nav.actor or self.screens is None or review is None or review.decision.done()
+                or review.form is not nav.form or review.generation != nav.form.gen
+                or type(page) is not int or not 0 <= page < len(review.pages)):
+            await nav.answer(self.t("runtime.invalid_request"), alert=True)
+            return
+        await nav.answer()
+        await self.screens.render(nav.form, review.pages[page])
+        review.generation = nav.form.gen
+        if self.sandbox is not None and review.request:
+            self.sandbox.refresh_screen_call(review.request, nav.form.gen)
 
     async def _decide_review(self, nav: Any, approve: bool) -> None:
         review = self._module_reviews.get(nav.arg("review"))
