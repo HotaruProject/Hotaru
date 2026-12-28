@@ -1455,10 +1455,17 @@ class CapabilityHost:
                 raise ValueError("Invalid SDK package")
         elif not (value.startswith("https://") or "\n" in value or value.lstrip().startswith(("HOTARU", "{"))):
             raise PermissionError("modules load requires an https url or module source text")
+        payload.pop("review_form", None)
         loaded, action = await runtime.load_module(value, caller_id=caller_id, expected_id=payload.get("expected_id"))
         if action == "confirm" and caller_id != "catalyst":
             loaded, action = await self._review_module(caller_id, request_id, payload, loaded)
+        if action == "deferred":
+            if runtime.sandbox is None or request_id is None or loaded.manifest.module_id != caller_id:
+                raise PermissionError("Self-update requires an active sandbox request")
+            runtime.sandbox.queue_update(caller_id, request_id, loaded, payload.get("review_form"), payload.get("form_id"))
+            action = "updated"
         return {
+            "review_handled": "review_form" in payload,
             "module_id": loaded.manifest.module_id,
             "version": loaded.manifest.version,
             "digest": loaded.digest,
@@ -1596,7 +1603,13 @@ class CapabilityHost:
                     sandbox._check_screen_call(caller, rid)
             else:
                 separate = True
-                form = await screens.send("catalyst", owner, screen, actor=owner)
+                if caller == module_id and getattr(source, "from_id", None) == owner and getattr(source, "out", False):
+                    form = await screens.open("catalyst", source, screen)
+                    if form is None or form.actor != owner:
+                        raise PermissionError("Owner review unavailable")
+                    payload["review_form"] = form
+                else:
+                    form = await screens.send("catalyst", owner, screen, actor=owner)
                 review.form, review.generation = form, form.gen
             if binding is not None:
                 release = binding[1].release_transport
@@ -1626,17 +1639,9 @@ class CapabilityHost:
                     await screens.render(form, Screen(summary))
                 return results, "partial" if failed else "loaded"
             if caller == module_id:
-                async def update_self() -> None:
-                    try:
-                        loaded, status = await runtime._load_candidate(candidate, approved=True)
-                        if status not in ("loaded", "updated"):
-                            raise RuntimeError(status)
-                        message = runtime.t("runtime.loaded", module_id=module_id, version=loaded.manifest.version)
-                    except Exception as exc:
-                        message = runtime.t("runtime.load_error", error=type(exc).__name__, detail=str(exc)[:120])
-                    await screens.render(form, Screen(message))
-                await asyncio.shield(asyncio.create_task(update_self()))
-                return candidate, "updated"
+                if separate:
+                    payload["review_form"] = form
+                return candidate, "deferred"
             try:
                 loaded, action = await runtime._load_candidate(candidate, approved=True)
                 if action not in ("loaded", "updated"):

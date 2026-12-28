@@ -215,3 +215,23 @@ class ReviewTest(unittest.IsolatedAsyncioTestCase):
                 await job
                 self.assertEqual(self.rt.activate_module.await_count,100)
                 self.assertEqual(self.result["action"],"loaded")
+
+    async def test_self_update_waits_for_worker_reply(self):
+        rt = self.rt
+        rt.config.prefix = "."
+        worker = rt.sandbox = ModuleSandbox(rt)
+        rt._reload_module = AsyncMock(return_value="runtime.reloaded")
+        context = Obj(config=Obj(schema={}), version="1", i18n=Obj(language="en"))
+        rt._mark_caps_consent("catalog", ["state"], "old")
+        self.active.loaded = Obj(source="", digest="old", path=rt.relay_dir / "catalog.hmod")
+        async def reply(module_id, request, rid):
+            payload = {"text": self.request["text"].replace("demo", "catalog")}
+            result = await self.host._modules_load(module_id, payload, request_id=rid)
+            self.assertEqual(result["action"], "updated")
+            rt._reload_module.assert_not_awaited()
+            return {"ok": True, "result": "done"}
+        worker._roundtrip = reply
+        result = await worker.execute("catalog", "update", [], {}, context=context)
+        self.assertEqual(result, "done")
+        rt._reload_module.assert_awaited_once()
+        self.assertFalse(worker._updates)

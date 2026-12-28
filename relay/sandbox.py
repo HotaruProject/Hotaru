@@ -1914,6 +1914,7 @@ class ModuleSandbox:
         self._respond_sources: dict[Any, Any] = {}
         self._respond_contexts: dict[Any, Any] = {}
         self._screen_calls: dict[tuple[str, int], Any] = {}
+        self._updates: dict[tuple[str, int], tuple[Any, Any, Any, Any]] = {}
         self._cb_waiters: dict[tuple[str, str], asyncio.Future[Any]] = {}
         self._active_callback: dict[Any, Any] = {}
         self._cb_respond_pending: dict[str, list[dict[str, Any]]] = {}
@@ -2352,6 +2353,7 @@ class ModuleSandbox:
             result = await self._roundtrip(module_id, request, rid)
             self._check_screen_call(module_id, rid)
         finally:
+            update = self._updates.pop((module_id, rid), None)
             self._respond_contexts.pop((module_id, rid), None)
             self._respond_sources.pop((module_id, rid), None)
             self._screen_calls.pop((module_id, rid), None)
@@ -2362,7 +2364,38 @@ class ModuleSandbox:
             trace = (result.get("trace") or "") if isinstance(result, dict) else ""
             log.error("sandbox call error module=%s cmd=%s error=%s trace=%s", module_id, command, detail, trace)
             raise SandboxError(f"sandbox call failed: {detail}", trace)
+        if update is not None:
+            candidate, active, review_form, form_id = update
+            runtime = self.runtime
+            try:
+                if runtime.modules.get(module_id) is not active:
+                    raise RuntimeError("Active module changed during update")
+                loaded, status = await runtime._load_candidate(candidate, approved=True)
+                if status not in ("loaded", "updated"):
+                    raise RuntimeError(status)
+                message = runtime.t("runtime.loaded", module_id=module_id, version=loaded.manifest.version)
+            except Exception as exc:
+                message = runtime.t("runtime.load_error", error=type(exc).__name__, detail=str(exc)[:120])
+                if nav is not None:
+                    return {"text": message, "rows": []}
+                if form_id and runtime.screens is not None:
+                    form = runtime.screens.load(form_id)
+                    if form is not None and form.module == module_id:
+                        from hotaru.screens import Screen
+                        await runtime.screens.render(form, Screen(message))
+                elif review_form is None and context is not None and target and target.startswith("command_"):
+                    await context.respond(message, output="edit")
+            if review_form is not None and runtime.screens is not None:
+                from hotaru.screens import Screen
+                await runtime.screens.render(review_form, Screen(message))
         return result.get("result")
+
+    def queue_update(self, module_id: str, rid: int, candidate: Any, review_form: Any, form_id: Any) -> None:
+        key = (module_id, rid)
+        active = self.runtime.modules.get(module_id)
+        if key not in self._respond_contexts or active is None or key in self._updates:
+            raise PermissionError("Invalid self-update request")
+        self._updates[key] = (candidate, active, review_form, form_id)
 
     def refresh_screen_call(self, request: tuple[str, int], generation: int) -> None:
         binding = self._screen_calls.get(request)
