@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import base64
+import html
 import json
 import http.client
 import ipaddress
@@ -1421,6 +1422,8 @@ class CapabilityHost:
                 if brief["digest"]:
                     result[module_id] = brief["digest"]
             return result
+        if op == "load_many":
+            return await self._modules_many(module_id, payload, request_id)
         if op == "load":
             return await self._modules_load(module_id, payload, request_id=request_id)
         if op == "unload":
@@ -1464,7 +1467,49 @@ class CapabilityHost:
             **({"source": loaded.source, "extensions": loaded.manifest.extensions} if action == "confirm" else {}),
         }
 
-    async def _review_module(self, caller: str, rid: int | None, payload: dict[str, Any], candidate: Any) -> tuple[Any, str]:
+    async def _modules_many(self, caller: str, payload: dict[str, Any], rid: int | None) -> dict[str, Any]:
+        raw = payload.get("urls")
+        if not isinstance(raw, list):
+            raise ValueError("Expected module URLs")
+        urls = cast(list[str], raw)
+        if not 1 <= len(urls) <= 100 or any(type(u) is not str or not u.startswith("https://") or len(u) > 4096 for u in urls):
+            raise ValueError("Expected 1–100 HTTPS module URLs")
+        if len(set(urls)) != len(urls):
+            raise ValueError("Duplicate module URL")
+        rt = self.runtime
+        gate = asyncio.Semaphore(6)
+        async def prepare(url: str) -> Any:
+            async with gate:
+                return await rt.prepare_module(url)
+        batch = list(await asyncio.gather(*(prepare(u) for u in urls), return_exceptions=True))
+        ids: set[str] = set()
+        for index, item in enumerate(batch):
+            if isinstance(item, BaseException):
+                raise ValueError(f"Module #{index + 1}: {type(item).__name__}") from item
+            mid = item.manifest.module_id
+            if mid in ids or mid == caller or rt._is_kernel_module(mid) or mid in rt._unload_tasks and not rt._unload_tasks[mid].done():
+                raise ValueError(f"Duplicate, protected or busy module: {mid}")
+            if any(mid == review.module_id or mid in review.members for review in rt._module_reviews.values()):
+                raise ValueError(f"Module already under review: {mid}")
+            ids.add(mid)
+        results, action = await self._review_module(caller, rid, payload, batch[0], batch=batch)
+        return {"action": action, "results": results}
+
+    async def _activate_many(self, batch: list[Any]) -> list[dict[str, Any]]:
+        gate = asyncio.Semaphore(3)
+        async def activate(item: Any) -> dict[str, Any]:
+            row: dict[str, Any] = {"module_id": item.manifest.module_id, "digest": item.digest, "version": item.manifest.version}
+            try:
+                async with gate:
+                    _, action = await self.runtime._load_candidate(item, approved=True)
+                if action not in ("loaded", "updated"):
+                    return dict(row, action="error", error=str(action)[:120])
+                return dict(row, action=action)
+            except Exception as exc:
+                return dict(row, action="error", error=type(exc).__name__)
+        return list(await asyncio.gather(*(activate(item) for item in batch)))
+
+    async def _review_module(self, caller: str, rid: int | None, payload: dict[str, Any], candidate: Any, *, batch: list[Any] | None = None) -> tuple[Any, str]:
         from hotaru.runtime import ModuleReview
         from hotaru.screens import Screen
 
@@ -1474,6 +1519,9 @@ class CapabilityHost:
         module_id = candidate.manifest.module_id
         token = secrets.token_urlsafe(24)
         review = ModuleReview(module_id, asyncio.get_running_loop().create_future())
+        if batch:
+            review.members = tuple(item.manifest.module_id for item in batch)
+            module_id = review.module_id = f"{len(batch)} × Hotaru"
         sandbox = runtime.sandbox
         binding = getattr(sandbox, "_screen_calls", {}).get((caller, rid))
         source = getattr(sandbox, "_respond_sources", {}).get((caller, rid))
@@ -1492,13 +1540,29 @@ class CapabilityHost:
                 if form is not None and (form.module != caller or form.actor != owner):
                     raise PermissionError("Invalid module review form")
             target = getattr(source, "chat_id", None) or payload.get("chat_id") or owner
-            rendered = await runtime._render_caps_screen(
-                module_id, candidate.manifest, candidate.source, target, 0,
-                caller_id=caller, notice=payload.get("notice"),
-            )
-            if not isinstance(rendered, tuple):
-                raise PermissionError("Owner review unavailable")
-            card, buttons = cast(tuple[str, list[list[dict[str, Any]]]], rendered)
+            if batch:
+                lines = [f"<b>{module_id}</b> · {html.escape(caller)}"]
+                for item in batch:
+                    manifest = item.manifest
+                    rights = ", ".join(sorted(manifest.capabilities)) or "—"
+                    deps = [row["requirement"] for row in item.bundle.lock["packages"]] if item.bundle else list(manifest.requires)
+                    details = [rights, *deps]
+                    if manifest.extensions:
+                        details.append(str(manifest.extensions))
+                    lines.append(f"<b>{html.escape(manifest.module_id)}</b> {html.escape(str(manifest.version))} · {html.escape(' · '.join(details))}")
+                card = "<br>".join(lines)
+                if len(card.encode("utf-16-le")) > 7900:
+                    raise ValueError("Permission list too long. Split the collection.")
+                buttons = [[screens.kernel_button(runtime.t("common.confirm"), "caps_confirm", style="success"),
+                            screens.kernel_button(runtime.t("common.cancel"), "caps_cancel", style="danger")]]
+            else:
+                rendered = await runtime._render_caps_screen(
+                    module_id, candidate.manifest, candidate.source, target, 0,
+                    caller_id=caller, notice=payload.get("notice"),
+                )
+                if not isinstance(rendered, tuple):
+                    raise PermissionError("Owner review unavailable")
+                card, buttons = cast(tuple[str, list[list[dict[str, Any]]]], rendered)
             for row in buttons:
                 for button in row:
                     button["a"] = {"review": token, "module": module_id}
@@ -1523,7 +1587,7 @@ class CapabilityHost:
                 if release is not None and not release.done():
                     release.set_result(None)
             try:
-                approve = await asyncio.wait_for(review.decision, timeout=300)
+                approve = await asyncio.wait_for(review.decision, timeout=240)
             except TimeoutError:
                 approve = False
             if screens.load(form.id) is not form or form.gen != review.generation:
@@ -1535,7 +1599,16 @@ class CapabilityHost:
             if not approve:
                 if separate:
                     await screens.render(form, Screen(runtime.t("runtime.module_cancelled", module_id=module_id)))
-                return candidate, "cancelled"
+                return ([] if batch else candidate), "cancelled"
+            if batch:
+                results = await self._activate_many(batch)
+                failed = [row["module_id"] for row in results if row["action"] == "error"]
+                if separate:
+                    summary = f"Hotaru · {len(results) - len(failed)}/{len(results)}"
+                    if failed:
+                        summary += "<br>✕ " + html.escape(", ".join(failed))
+                    await screens.render(form, Screen(summary))
+                return results, "partial" if failed else "loaded"
             if caller == module_id:
                 async def update_self() -> None:
                     try:

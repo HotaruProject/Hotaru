@@ -1329,6 +1329,9 @@ class _ModulesProxy:
             payload["form_id"] = form_id
         return _cap_call("modules", payload)
 
+    async def load_many(self, urls, *, edit=False, form_id=None):
+        return _cap_call("modules", {"op": "load_many", "urls": list(urls), "edit": edit, "form_id": form_id})
+
     async def unload(self, module_id, purge=False):
         return _cap_call("modules", {"op": "unload", "module_id": module_id, "purge": purge})
 
@@ -2632,7 +2635,7 @@ class ModuleSandbox:
                     else:
                         if cap_host is None:
                             raise RuntimeError("capability host is unavailable")
-                        if name == "modules" and payload.get("op") == "load":
+                        if name == "modules" and payload.get("op") in ("load", "load_many"):
                             result = await cap_host.call(module_id, name, payload, request_id=rid)
                         else:
                             result = await cap_host.call(module_id, name, payload)

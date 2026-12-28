@@ -123,6 +123,7 @@ class ModuleReview:
     decision: asyncio.Future[bool]
     form: Any = None
     generation: int = -1
+    members: tuple[str, ...] = ()
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -2154,6 +2155,15 @@ class Runtime:
             await take(app, media, str(destination))
 
     async def load_module(self, source: str | Path | bytes, *, consent_screen: Any = None, caller_id: str | None = None, expected_id: str | None = None) -> tuple[Any, str]:
+        candidate = await self.prepare_module(source, expected_id)
+        unloading = self._unload_tasks.get(candidate.manifest.module_id)
+        if unloading is not None:
+            await asyncio.shield(unloading)
+        task = asyncio.create_task(self._load_candidate(candidate, caller_id=caller_id))
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        return await asyncio.shield(task)
+
+    async def prepare_module(self, source: str | Path | bytes, expected_id: str | None = None) -> Any:
         if self.stager is None or self.state is None:
             raise RuntimeError(self.t('runtime.not_ready'))
         with trusted_scope(), tempfile.TemporaryDirectory(prefix=".hotaru-candidate-") as candidate_dir:
@@ -2172,17 +2182,12 @@ class Runtime:
                 if is_document(source) or ("\n" in source and not source.lstrip().startswith("HOTARU") and foreign(source)):
                     source = await convert_async(self.microkernel.graph, source)
             if isinstance(source, str) and ("\n" in source or source.lstrip().startswith("HOTARU")):
-                candidate = self.stager.stage_text(source, candidate_dir)
+                candidate = await asyncio.to_thread(self.stager.stage_text, source, candidate_dir)
             else:
                 candidate = await asyncio.to_thread(self.stager.loader.load, source)
         if expected_id is not None and candidate.manifest.module_id != expected_id:
             raise ValueError("Module identity mismatch")
-        unloading = self._unload_tasks.get(candidate.manifest.module_id)
-        if unloading is not None:
-            await asyncio.shield(unloading)
-        task = asyncio.create_task(self._load_candidate(candidate, caller_id=caller_id))
-        task.add_done_callback(lambda done: done.cancelled() or done.exception())
-        return await asyncio.shield(task)
+        return candidate
 
     def _hold_package(self, candidate: Any) -> None:
         requests = self._sdk_requests
@@ -2206,7 +2211,7 @@ class Runtime:
                 if self._is_kernel_module(module_id):
                     raise PermissionError(self.t("runtime.protected", module_id=module_id))
                 caps = list(candidate.manifest.capabilities)
-                if not approved and any(r.module_id == module_id for r in self._module_reviews.values()):
+                if not approved and any(r.module_id == module_id or module_id in r.members for r in self._module_reviews.values()):
                     raise PermissionError("Module review already in progress")
                 is_consented = self._caps_consented(module_id, candidate.manifest, candidate.digest)
                 if candidate.bundle and not (is_consented or approved):

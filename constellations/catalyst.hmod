@@ -22,6 +22,13 @@ async def command_ld(ctx: Any, invocation: Any) -> Any:
         return
     raw_args = str(getattr(invocation, "raw_args", "") or "").strip()
     inline_source = raw_args.startswith(("HOTARU", "{")) or "\n" in raw_args
+    urls = raw_args.split()
+    if len(urls) > 1 and all(url.startswith("https://") for url in urls):
+        try:
+            await ctx.modules.load_many(urls)
+        except Exception as exc:
+            await ctx.respond(html.escape(str(exc)[:200]))
+        return
     if len(invocation.args) > 1 and not inline_source:
         await ctx.respond(ctx.t('runtime.usage_load', prefix=runtime.config.prefix))
         return

@@ -142,3 +142,42 @@ class ReviewTest(unittest.IsolatedAsyncioTestCase):
             )
         self.rt.activate_module.assert_not_awaited()
         self.assertFalse(self.rt._sdk_requests)
+
+    async def test_batch(self):
+        from unittest.mock import patch
+        from hotaru_sdk.bundle import MAGIC
+        package = self.sdk()
+        self.assertTrue(package.startswith(MAGIC))
+        source = b"HOTARU={'id':'other','version':'1.0.0','commands':['other'],'capabilities':['state']}\nasync def command_other(ctx, invocation): pass\n"
+        urls = ["https://example.org/a", "https://example.org/b"]
+        def fetch(url, *, max_bytes, package_path):
+            if url == urls[0]:
+                package_path.write_bytes(package)
+                return b""
+            return source
+        async def invoke(*args, nav, **kwargs):
+            self.rt.sandbox._screen_calls["catalog", 7] = (self.active, nav, nav.form.gen)
+            self.result = await self.host._modules_op("catalog", {"op":"load_many", "urls":urls, "edit":True}, {}, request_id=7)
+            return {"text":"done","rows":[]}
+        self.rt.sandbox.call = invoke
+        with patch("hotaru.modules.fetch_url_content", fetch):
+            for choice in (1, 0):
+                await self.engine.render(self.form, Screen("catalog", [[{"text":"all","k":"go","f":"install"}]]))
+                async with asyncio.timeout(5):
+                    await self.engine.dispatch_transport(self.press(0))
+                    self.assertIn("demo",self.form.text)
+                    self.assertIn("other",self.form.text)
+                    self.assertIn("state",self.form.text)
+                    self.rt.activate_module.assert_not_awaited()
+                    job, = self.engine.interactions
+                    await self.engine.dispatch_transport(self.press(0, actor=12))
+                    button = self.press(choice)
+                    await self.engine.dispatch_transport(button)
+                    await job
+                    await self.engine.dispatch_transport(button)
+                    self.assertEqual(self.rt.activate_module.await_count, 0 if choice else 2)
+                    self.assertEqual(self.result["action"], "cancelled" if choice else "loaded")
+                    self.assertFalse(self.rt._module_reviews)
+            with self.assertRaises(ValueError):
+                await self.host._modules_many("catalog", {"urls":[urls[1],"https://example.org/same"]},7)
+            self.assertEqual(self.rt.activate_module.await_count,2)

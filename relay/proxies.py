@@ -1901,6 +1901,9 @@ class ModulesHelper:
             payload["form_id"] = form_id
         return await self._host.cap("modules", payload)
 
+    async def load_many(self, urls: list[str], *, edit: bool = False, form_id: Any = None) -> Any:
+        return await self._host.cap("modules", {"op": "load_many", "urls": urls, "edit": edit, "form_id": form_id})
+
     async def unload(self, module_id: str, purge: bool = False) -> Any:
         return await self._host.cap("modules", {"op": "unload", "module_id": module_id, "purge": purge})
 
