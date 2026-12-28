@@ -513,15 +513,15 @@ class CapabilityHost:
         if kernel_private(payload) or kernel_target(payload, getattr(inline, "info", None)):
             raise PermissionError("Private kernel channel")
 
-    async def call(self, module_id: str, capability: str, payload: dict[str, Any]) -> Any:
+    async def call(self, module_id: str, capability: str, payload: dict[str, Any], *, request_id: int | None = None) -> Any:
         if capability in ("inline", "mt", "fetch", "assets"):
             self.guard_panel(payload)
-        result = await self.dispatch_capability(module_id, capability, payload)
+        result = await self.dispatch_capability(module_id, capability, payload, request_id=request_id)
         if capability in ("inline", "mt", "fetch", "assets") and kernel_private(result):
             raise PermissionError("Private kernel channel")
         return result
 
-    async def dispatch_capability(self, module_id: str, capability: str, payload: dict[str, Any]) -> Any:
+    async def dispatch_capability(self, module_id: str, capability: str, payload: dict[str, Any], *, request_id: int | None = None) -> Any:
         if capability not in KNOWN:
             raise PermissionError(f"unknown capability: {capability}")
         meta = PROVIDERS[capability]
@@ -551,7 +551,7 @@ class CapabilityHost:
             if capability == "inline":
                 return await self._inline_op(module_id, payload, meta)
             if capability == "modules":
-                return await self._modules_op(module_id, payload, meta)
+                return await self._modules_op(module_id, payload, meta, request_id=request_id)
             if capability == "assets":
                 return await self._assets_op(module_id, payload, meta)
             if capability == "shell":
@@ -1389,7 +1389,7 @@ class CapabilityHost:
             "lasterror": namespace.get("lasterror") if namespace else None,
         }
 
-    async def _modules_op(self, module_id: str, payload: dict[str, Any], meta: dict[str, Any]) -> Any:
+    async def _modules_op(self, module_id: str, payload: dict[str, Any], meta: dict[str, Any], *, request_id: int | None = None) -> Any:
         runtime = self.runtime
         op = payload.get("op")
         if not isinstance(op, str):
@@ -1422,7 +1422,7 @@ class CapabilityHost:
                     result[module_id] = brief["digest"]
             return result
         if op == "load":
-            return await self._modules_load(module_id, payload)
+            return await self._modules_load(module_id, payload, request_id=request_id)
         if op == "unload":
             return await self._modules_unload(module_id, payload)
         if op == "reload":
@@ -1431,132 +1431,140 @@ class CapabilityHost:
             return await self._modules_reset(module_id, payload)
         raise PermissionError(f"unknown modules op: {op}")
 
-    async def _modules_load(self, caller_id: str, payload: dict[str, Any]) -> Any:
+    async def _modules_load(self, caller_id: str, payload: dict[str, Any], *, request_id: int | None = None) -> Any:
         runtime = self.runtime
         url = payload.get("url")
         text = payload.get("text")
         source = payload.get("source")
         if runtime.stager is None or runtime.state is None:
             raise PermissionError("module stager is not ready")
-        sources = [item for item in (source, text, url) if item is not None]
+        package = payload.get("package")
+        sources = [item for item in (source, text, url, package) if item is not None]
         if len(sources) != 1 or not isinstance(sources[0], str):
             raise PermissionError("modules load requires exactly one source")
-        value = sources[0]
-        if not (value.startswith("https://") or "\n" in value or value.lstrip().startswith(("HOTARU", "{"))):
+        value: str | bytes = sources[0]
+        if package is not None:
+            from hotaru_sdk.bundle import MAGIC, MAX_ARCHIVE
+            if not isinstance(package, str) or len(package) > 4 * ((MAX_ARCHIVE + 2) // 3):
+                raise ValueError("Invalid SDK package size")
+            value = base64.b64decode(package, validate=True)
+            if not value.startswith(MAGIC) or len(value) > MAX_ARCHIVE:
+                raise ValueError("Invalid SDK package")
+        elif not (value.startswith("https://") or "\n" in value or value.lstrip().startswith(("HOTARU", "{"))):
             raise PermissionError("modules load requires an https url or module source text")
-        loaded, action = await runtime.load_module(value, caller_id=caller_id)
-        module_id = loaded.manifest.module_id
+        loaded, action = await runtime.load_module(value, caller_id=caller_id, expected_id=payload.get("expected_id"))
         if action == "confirm" and caller_id != "catalyst":
-            chat_id = payload.get("chat_id") or payload.get("peer")
-            message_id = payload.get("message_id")
-            edit = bool(payload.get("edit", False))
-            reply_to = payload.get("reply_to")
-            notice = payload.get("notice")
-            form_id = payload.get("form_id")
-
-            source_obj = None
-            active_nav_form = None
-            if hasattr(runtime, "sandbox") and getattr(runtime.sandbox, "_screen_calls", None):
-                calls = [binding for (m, _), binding in runtime.sandbox._screen_calls.items() if m == caller_id]
-                if calls:
-                    active_nav = calls[-1][1]
-                    active_nav_form = getattr(active_nav, "form", None)
-            if hasattr(runtime, "sandbox") and getattr(runtime.sandbox, "_respond_sources", None):
-                sources = [s for (m, _), s in runtime.sandbox._respond_sources.items() if m == caller_id and s is not None]
-                if sources:
-                    source_obj = sources[-1]
-            if form_id is not None and runtime.screens is not None:
-                try:
-                    active_nav_form = runtime.screens.load(int(form_id))
-                except Exception:
-                    pass
-
-            target_chat = chat_id or (getattr(source_obj, "chat_id", None) if source_obj else None) or getattr(getattr(runtime, "kernel", None), "owner_id", None) or "me"
-            target_msg = message_id or (getattr(source_obj, "id", None) if source_obj else None) or (getattr(source_obj, "message_id", None) if source_obj else None) or 0
-
-            rendered = await runtime._render_caps_screen(module_id, loaded.manifest, loaded.source, target_chat, int(target_msg), caller_id=caller_id, notice=notice)
-            from hotaru.screens import Screen
-            screen = Screen(cast(Any, rendered[0]), cast(Any, rendered[1])) if isinstance(rendered, tuple) else Screen(str(rendered), [])
-
-            displayed = False
-            if edit and active_nav_form is not None and runtime.screens is not None:
-                try:
-                    await runtime.screens.render(active_nav_form, screen)
-                    displayed = True
-                except Exception:
-                    pass
-
-            if edit and not displayed and runtime.screens is not None and target_chat is not None and target_msg:
-                try:
-                    db = runtime.screens._ensure()
-                    row = db.execute("SELECT id FROM screen_forms WHERE chat = ? AND message_id = ? ORDER BY touched DESC LIMIT 1", (str(target_chat), int(target_msg))).fetchone()
-                    if row:
-                        found_form = runtime.screens.load(int(row[0]))
-                        if found_form is not None:
-                            await runtime.screens.render(found_form, screen)
-                            displayed = True
-                except Exception:
-                    pass
-
-            if edit and not displayed and runtime.screens is not None:
-                if source_obj is not None:
-                    try:
-                        await runtime.screens.open("catalyst", source_obj, screen)
-                        displayed = True
-                    except Exception:
-                        pass
-                elif target_chat is not None and target_msg:
-                    try:
-                        from types import SimpleNamespace
-                        synthetic = SimpleNamespace(chat_id=target_chat, id=int(target_msg), message_id=int(target_msg), src="mt")
-                        await runtime.screens.open("catalyst", synthetic, screen)
-                        displayed = True
-                    except Exception:
-                        pass
-
-            if not displayed and runtime.screens is not None and target_chat is not None:
-                try:
-                    await runtime.screens.send("catalyst", target_chat, screen, reply_to=int(reply_to) if reply_to is not None else None)
-                    displayed = True
-                except Exception:
-                    pass
-
-            if not displayed and source_obj is not None and runtime.screens is not None:
-                try:
-                    await runtime.screens.open("catalyst", source_obj, screen)
-                    displayed = True
-                except Exception:
-                    pass
-
-            pending_consents: dict[str, Any] = cast('dict[str, Any]', getattr(runtime, "_pending_caps_consents", None) or {})
-            setattr(runtime, "_pending_caps_consents", pending_consents)
-            fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-            pending_consents[module_id] = fut
-            try:
-                loaded, action = await asyncio.wait_for(fut, timeout=300.0)
-            except TimeoutError:
-                pending_consents.pop(module_id, None)
-                raise PermissionError("module approval timed out")
-            except Exception as exc:
-                pending_consents.pop(module_id, None)
-                return {
-                    "module_id": module_id,
-                    "version": loaded.manifest.version,
-                    "action": "cancelled",
-                    "error": str(exc),
-                }
-
+            loaded, action = await self._review_module(caller_id, request_id, payload, loaded)
         return {
-            "module_id": module_id,
+            "module_id": loaded.manifest.module_id,
             "version": loaded.manifest.version,
             "digest": loaded.digest,
             "action": action,
-            **({
-                "source": loaded.source,
-                "capabilities": list(loaded.manifest.capabilities),
-                "extensions": loaded.manifest.extensions,
-            } if action == "confirm" else {}),
+            "capabilities": list(loaded.manifest.capabilities),
+            **({"source": loaded.source, "extensions": loaded.manifest.extensions} if action == "confirm" else {}),
         }
+
+    async def _review_module(self, caller: str, rid: int | None, payload: dict[str, Any], candidate: Any) -> tuple[Any, str]:
+        from hotaru.runtime import ModuleReview
+        from hotaru.screens import Screen
+
+        runtime = self.runtime
+        screens = runtime.screens
+        owner = getattr(runtime.kernel, "owner_id", None)
+        module_id = candidate.manifest.module_id
+        token = secrets.token_urlsafe(24)
+        review = ModuleReview(module_id, asyncio.get_running_loop().create_future())
+        sandbox = runtime.sandbox
+        binding = getattr(sandbox, "_screen_calls", {}).get((caller, rid))
+        source = getattr(sandbox, "_respond_sources", {}).get((caller, rid))
+        form = None
+        separate = False
+        runtime._module_reviews[token] = review
+        try:
+            if not screens or not owner:
+                raise PermissionError("Owner review unavailable")
+            if payload.get("edit"):
+                if binding is not None:
+                    sandbox._check_screen_call(caller, rid)
+                    form = binding[1].form
+                elif payload.get("form_id") is not None:
+                    form = screens.load(int(payload["form_id"]))
+                if form is not None and (form.module != caller or form.actor != owner):
+                    raise PermissionError("Invalid module review form")
+            target = getattr(source, "chat_id", None) or payload.get("chat_id") or owner
+            rendered = await runtime._render_caps_screen(
+                module_id, candidate.manifest, candidate.source, target, 0,
+                caller_id=caller, notice=payload.get("notice"),
+            )
+            if not isinstance(rendered, tuple):
+                raise PermissionError("Owner review unavailable")
+            card, buttons = cast(tuple[str, list[list[dict[str, Any]]]], rendered)
+            for row in buttons:
+                for button in row:
+                    button["a"] = {"review": token, "module": module_id}
+            screen = Screen(card, buttons)
+            if form is not None:
+                review.form = form
+                review.generation = (form.gen + 1) & 0xFFFF
+                if binding is not None:
+                    await binding[1].answer()
+                await screens.render(form, screen)
+                if form.gen != review.generation or screens.load(form.id) is not form:
+                    raise PermissionError("Review form changed")
+                if binding is not None:
+                    sandbox._screen_calls[(caller, rid)] = (binding[0], binding[1], form.gen)
+                    sandbox._check_screen_call(caller, rid)
+            else:
+                separate = True
+                form = await screens.send("catalyst", owner, screen, actor=owner)
+                review.form, review.generation = form, form.gen
+            if binding is not None:
+                release = binding[1].release_transport
+                if release is not None and not release.done():
+                    release.set_result(None)
+            try:
+                approve = await asyncio.wait_for(review.decision, timeout=300)
+            except TimeoutError:
+                approve = False
+            if screens.load(form.id) is not form or form.gen != review.generation:
+                raise PermissionError("Review form expired")
+            if binding is not None:
+                sandbox._check_screen_call(caller, rid)
+            if rid is not None and (caller, rid) not in sandbox._respond_contexts:
+                raise PermissionError("Installer is no longer active")
+            if not approve:
+                if separate:
+                    await screens.render(form, Screen(runtime.t("runtime.module_cancelled", module_id=module_id)))
+                return candidate, "cancelled"
+            if caller == module_id:
+                async def update_self() -> None:
+                    try:
+                        loaded, status = await runtime._load_candidate(candidate, approved=True)
+                        if status not in ("loaded", "updated"):
+                            raise RuntimeError(status)
+                        message = runtime.t("runtime.loaded", module_id=module_id, version=loaded.manifest.version)
+                    except Exception as exc:
+                        message = runtime.t("runtime.load_error", error=type(exc).__name__, detail=str(exc)[:120])
+                    await screens.render(form, Screen(message))
+                await asyncio.shield(asyncio.create_task(update_self()))
+                return candidate, "updated"
+            try:
+                loaded, action = await runtime._load_candidate(candidate, approved=True)
+                if action not in ("loaded", "updated"):
+                    raise RuntimeError(action)
+            except Exception as exc:
+                if separate:
+                    await screens.render(form, Screen(runtime.t("runtime.load_error", error=type(exc).__name__, detail=str(exc)[:120])))
+                raise
+            if separate:
+                await screens.render(form, Screen(runtime.t("runtime.loaded", module_id=module_id, version=loaded.manifest.version)))
+            return loaded, action
+        finally:
+            runtime._module_reviews.pop(token, None)
+            if candidate.bundle:
+                runtime._sdk_requests.pop(candidate.source, None)
+            if not review.decision.done():
+                review.decision.cancel()
 
     async def _modules_unload(self, caller_id: str, payload: dict[str, Any]) -> Any:
         runtime = self.runtime

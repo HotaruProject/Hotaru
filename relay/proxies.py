@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import asyncio
+import base64
 import html
 import inspect
 import secrets
@@ -1874,8 +1875,12 @@ class ModulesHelper:
     async def hashes(self) -> Any:
         return await self._host.cap("modules", {"op": "hashes"})
 
-    async def load(self, source: str | None = None, *, url: str | None = None, text: str | None = None, chat_id: Any = None, message_id: Any = None, edit: bool = False, reply_to: Any = None, notice: str | None = None, form_id: Any = None) -> Any:
+    async def load(self, source: str | None = None, *, url: str | None = None, text: str | None = None, package: bytes | None = None, expected_id: str | None = None, chat_id: Any = None, message_id: Any = None, edit: bool = False, reply_to: Any = None, notice: str | None = None, form_id: Any = None) -> Any:
         payload: dict[str, Any] = {"op": "load"}
+        if package is not None:
+            payload["package"] = base64.b64encode(package).decode("ascii")
+        if expected_id is not None:
+            payload["expected_id"] = expected_id
         if url is not None:
             payload["url"] = url
         if text is not None:

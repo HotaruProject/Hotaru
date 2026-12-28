@@ -1249,7 +1249,7 @@ class InlineManager:
             if state is not None:
                 state.set_setting("inline-bot-creation-pending", username)
             result = await self._botfather("create", username=username, name=self.bot_name[:64])
-            if not isinstance(result, dict) or result.get("unavailable") is not True:
+            if not isinstance(result, dict) or cast(dict[str, Any], result).get("unavailable") is not True:
                 return await self._botfather_info(result, username)
             # Keep the pending name on uncertain failures so recovery can find it.
             username = ""

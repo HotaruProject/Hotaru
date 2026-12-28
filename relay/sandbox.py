@@ -1302,8 +1302,13 @@ class _ModulesProxy:
     async def hashes(self):
         return _cap_call("modules", {"op": "hashes"})
 
-    async def load(self, source=None, *, url=None, text=None, chat_id=None, message_id=None, edit=False, reply_to=None, notice=None, form_id=None):
+    async def load(self, source=None, *, url=None, text=None, package=None, expected_id=None, chat_id=None, message_id=None, edit=False, reply_to=None, notice=None, form_id=None):
         payload = {"op": "load"}
+        if package is not None:
+            import base64
+            payload["package"] = base64.b64encode(package).decode("ascii")
+        if expected_id is not None:
+            payload["expected_id"] = expected_id
         if url is not None:
             payload["url"] = url
         if text is not None:
@@ -2120,10 +2125,10 @@ class ModuleSandbox:
             namespaces = self._namespaces
         deps = self._module_deps.get(module_id)
         workspace = self.workspace(module_id, namespaces=namespaces)
-        from hotaru.screens import _ICONS
+        from hotaru.screens import SCREEN_ICONS
 
         hello: dict[str, Any] = {
-            "screen_icons": {**_ICONS, "help": _ICONS["book"], "cross": _ICONS["close"], "shield": _ICONS["lock"]},
+            "screen_icons": {**SCREEN_ICONS, "help": SCREEN_ICONS["book"], "cross": SCREEN_ICONS["close"], "shield": SCREEN_ICONS["lock"]},
             "kernel_functions": self.kernel_functions,
             "sdk": self._sdk[module_id].info if module_id in self._sdk else None,
             "module_id": module_id,
@@ -2627,7 +2632,10 @@ class ModuleSandbox:
                     else:
                         if cap_host is None:
                             raise RuntimeError("capability host is unavailable")
-                        result = await cap_host.call(module_id, name, payload)
+                        if name == "modules" and payload.get("op") == "load":
+                            result = await cap_host.call(module_id, name, payload, request_id=rid)
+                        else:
+                            result = await cap_host.call(module_id, name, payload)
                     reply = {"kind": "cap_result", "cid": message.get("cid"), "ok": True, "result": result}
                 except Exception as exc:
                     reply = {"kind": "cap_result", "cid": message.get("cid"), "ok": False, "error_type": type(exc).__name__, "error": f"{type(exc).__name__}: {exc}"}

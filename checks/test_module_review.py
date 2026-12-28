@@ -1,0 +1,144 @@
+import asyncio
+import base64
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as Obj
+from unittest.mock import AsyncMock
+
+from hotaru.modules import ModuleStager
+from hotaru.runtime import Runtime
+from hotaru.screens import Screen, ScreenEngine
+from hotaru_sdk.bundle import lock, pack
+from relay.caps import CapabilityHost
+from relay.sandbox import ModuleSandbox
+
+
+class State(dict):
+    def set(self, key, value):
+        self[key] = value
+
+    def all(self):
+        return self.copy()
+
+
+class ReviewTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        state = {}
+        self.rt = rt = Runtime(Obj(state_path=self.root / "state", language="en"))
+        rt.state = Obj(
+            connection=self.db,
+            module_ids=lambda: list(state),
+            namespace=lambda key: state.setdefault(key, State()),
+        )
+        rt.t = lambda key, default=None, **params: default or key
+        rt.kernel = Obj(owner_id=11)
+        rt.stager = ModuleStager()
+        rt.screens = self.engine = engine = ScreenEngine(rt, "local-test")
+        engine.register("caps_confirm", rt._caps_confirm)
+        engine.register("caps_cancel", rt._caps_cancel)
+        engine._edit = AsyncMock()
+        self.form = engine._create("catalog", 11, "catalog", 11, bot=True)
+        self.form.message_id = 100
+        rt.activate_module = AsyncMock()
+        self.active = Obj(context=Obj(namespace={"__sandbox__": True}))
+        rt.modules = Obj(
+            get=lambda key: self.active if key == "catalog" else None, _bindings={}
+        )
+        rt.context_factory = Obj(create=lambda *args: None)
+        sandbox = object.__new__(ModuleSandbox)
+        sandbox.runtime = rt
+        sandbox._screen_calls = {}
+        sandbox._respond_sources = {}
+        sandbox._respond_contexts = {("catalog", 7): object()}
+        sandbox.call = self.invoke
+        rt.sandbox = sandbox
+        self.host = CapabilityHost(rt)
+        self.request = {
+            "text": "HOTARU={'id':'demo','version':'1.0.0','commands':['ping'],'capabilities':['state']}\nasync def command_ping(ctx, invocation): pass\n"
+        }
+
+    async def invoke(self, *args, nav, **kwargs):
+        sandbox = self.rt.sandbox
+        sandbox._screen_calls["catalog", 7] = (self.active, nav, nav.form.gen)
+        self.result = await self.host._modules_load(
+            "catalog", {"edit": True, **self.request}, request_id=7
+        )
+        sandbox._check_screen_call("catalog", 7)
+        return {"text": "catalog " + self.result["action"], "rows": []}
+
+    def press(self, index, actor=11):
+        return Obj(
+            data=self.engine.encode(self.form.id, self.form.gen, index),
+            from_id=actor,
+            chat_id=11,
+            msg_id=100,
+            answer=AsyncMock(),
+        )
+
+    async def run_review(self, approve):
+        await self.engine.render(
+            self.form,
+            Screen("catalog", [[{"text": "install", "k": "go", "f": "install"}]]),
+        )
+        async with asyncio.timeout(4):
+            await self.engine.dispatch_transport(self.press(0))
+            (caller,) = self.engine.interactions
+            await self.engine.dispatch_transport(self.press(0, actor=12))
+            self.assertFalse(caller.done())
+            decision = self.press(0 if approve else 1)
+            await self.engine.dispatch_transport(decision)
+            await caller
+            await self.engine.dispatch_transport(decision)
+        self.assertEqual(
+            self.form.text, "catalog loaded" if approve else "catalog cancelled"
+        )
+        self.assertEqual(self.rt.activate_module.await_count, int(approve))
+        self.assertFalse(self.rt._module_reviews)
+        self.assertFalse(self.rt._sdk_requests)
+        self.assertEqual((self.rt.relay_dir / "demo.hmod").exists(), approve)
+
+    def sdk(self):
+        folder = self.root / "module"
+        src = folder / "src/demo"
+        src.mkdir(parents=True)
+        (src / "main.py").write_text(
+            "from hotaru_sdk import Module\nclass App(Module): pass\n"
+        )
+        (folder / "hotaru.toml").write_text(
+            '[package]\nid="demo"\nversion="1.0.0"\nentrypoint="demo.main:App"\n[permissions]\nstate=true\n'
+        )
+        lock(folder, [])
+        data = pack(folder, self.root / "demo.hmod").read_bytes()
+        self.request = {"package": base64.b64encode(data).decode()}
+        return data
+
+    async def test_text_confirm(self):
+        await self.run_review(True)
+
+    async def test_text_cancel(self):
+        await self.run_review(False)
+
+    async def test_sdk_confirm(self):
+        data = self.sdk()
+        await self.run_review(True)
+        self.assertEqual((self.rt.relay_dir / "demo.hmod").read_bytes(), data)
+
+    async def test_sdk_cancel(self):
+        self.sdk()
+        await self.run_review(False)
+
+    async def test_wrong_identity(self):
+        self.sdk()
+        with self.assertRaisesRegex(ValueError, "identity"):
+            await self.host._modules_load(
+                "catalog", {**self.request, "expected_id": "different"}
+            )
+        self.rt.activate_module.assert_not_awaited()
+        self.assertFalse(self.rt._sdk_requests)

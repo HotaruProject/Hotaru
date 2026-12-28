@@ -118,6 +118,15 @@ class FormRecord:
 
 
 @dataclass
+class ModuleReview:
+    module_id: str
+    decision: asyncio.Future[bool]
+    form: Any = None
+    generation: int = -1
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+@dataclass
 class Runtime:
     KERNEL_MODULE_ID = "kernel-core"
     config: RuntimeConfig
@@ -171,6 +180,7 @@ class Runtime:
     _premium_task: asyncio.Task[None] | None = None
     _kernel_finish_task: asyncio.Task[None] | None = None
     _unload_tasks: dict[str, asyncio.Task[str | None]] = field(default_factory=dict, repr=False)
+    _module_reviews: dict[str, ModuleReview] = field(default_factory=dict, repr=False)
     _sdk_requests: dict[str, Any] = field(default_factory=dict, repr=False)
     _module_locks: dict[str, asyncio.Lock] = field(default_factory=dict, repr=False)
     _premium_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -483,7 +493,7 @@ class Runtime:
         )
         if self.screens is not None and self.screens.owns(getattr(callback, "data", None)):
             try:
-                return await self.screens.dispatch(callback)
+                return await self.screens.dispatch_transport(callback)
             except Exception as exc:
                 log.error("screen dispatch failed: %s: %s\n%s", type(exc).__name__, exc, traceback.format_exc())
                 try:
@@ -1814,7 +1824,7 @@ class Runtime:
         )
         if self.screens is not None and self.screens.owns(getattr(callback, "data", None)):
             try:
-                return await self.screens.dispatch(callback)
+                return await self.screens.dispatch_transport(callback)
             except Exception as exc:
                 log.error("screen dispatch failed: %s: %s\n%s", type(exc).__name__, exc, traceback.format_exc())
                 try:
@@ -2143,10 +2153,14 @@ class Runtime:
         with trusted_scope():
             await take(app, media, str(destination))
 
-    async def load_module(self, source: str | Path, *, consent_screen: Any = None, caller_id: str | None = None) -> tuple[Any, str]:
+    async def load_module(self, source: str | Path | bytes, *, consent_screen: Any = None, caller_id: str | None = None, expected_id: str | None = None) -> tuple[Any, str]:
         if self.stager is None or self.state is None:
             raise RuntimeError(self.t('runtime.not_ready'))
         with trusted_scope(), tempfile.TemporaryDirectory(prefix=".hotaru-candidate-") as candidate_dir:
+            if isinstance(source, bytes):
+                package = Path(candidate_dir) / "download.hmod"
+                await asyncio.to_thread(package.write_bytes, source)
+                source = package
             if isinstance(source, str) and source.startswith(("https://", "http://")):
                 from .modules import fetch_url_content
                 download = Path(candidate_dir) / "download.hmod"
@@ -2161,6 +2175,8 @@ class Runtime:
                 candidate = self.stager.stage_text(source, candidate_dir)
             else:
                 candidate = await asyncio.to_thread(self.stager.loader.load, source)
+        if expected_id is not None and candidate.manifest.module_id != expected_id:
+            raise ValueError("Module identity mismatch")
         unloading = self._unload_tasks.get(candidate.manifest.module_id)
         if unloading is not None:
             await asyncio.shield(unloading)
@@ -2190,20 +2206,12 @@ class Runtime:
                 if self._is_kernel_module(module_id):
                     raise PermissionError(self.t("runtime.protected", module_id=module_id))
                 caps = list(candidate.manifest.capabilities)
-                child_caps = set(caps)
+                if not approved and any(r.module_id == module_id for r in self._module_reviews.values()):
+                    raise PermissionError("Module review already in progress")
                 is_consented = self._caps_consented(module_id, candidate.manifest, candidate.digest)
                 if candidate.bundle and not (is_consented or approved):
                     self._hold_package(candidate)
                     return candidate, "confirm"
-                if not is_consented and not approved and "events" not in child_caps and caller_id and caller_id != "catalyst":
-                    caller_mod = self.modules.get(caller_id) if self.modules is not None else None
-                    caller_caps = set(caller_mod.loaded.manifest.capabilities if caller_mod and caller_mod.loaded and caller_mod.loaded.manifest else ())
-                    if self._is_kernel_module(caller_id) or caller_id in ("system", "kernel", "loader"):
-                        is_consented = True
-                    elif child_caps.issubset(caller_caps):
-                        is_consented = True
-                    if is_consented:
-                        self._mark_caps_consent(module_id, caps, candidate.digest)
                 if not is_consented and not approved:
                     return candidate, "confirm"
                 old_path = self.relay_dir / f"{module_id}.hmod"
@@ -2599,18 +2607,31 @@ class Runtime:
             ],
         )
 
+    async def _decide_review(self, nav: Any, approve: bool) -> None:
+        review = self._module_reviews.get(nav.arg("review"))
+        owner = getattr(self.kernel, "owner_id", None)
+        if not owner or nav.actor != owner:
+            raise PermissionError("Only the owner can review modules")
+        if (review is None or review.form is not nav.form or review.generation != nav.form.gen
+                or review.module_id != nav.arg("module") or review.decision.done()):
+            await nav.answer(self.t("runtime.invalid_request"), alert=True)
+            return
+        review.decision.set_result(approve)
+        await nav.answer(self.t("runtime.loading_module", module_id=review.module_id) if approve else self.t("runtime.cancelled"))
+
     async def _caps_cancel(self, nav: Any) -> object:
+        if nav.arg("review"):
+            return await self._decide_review(nav, False)
         owner_id = getattr(getattr(self, "kernel", None), "owner_id", None)
         if owner_id is not None and getattr(nav, "actor", None) != owner_id:
             raise PermissionError("only the human owner can cancel module consent")
         module_id = str(nav.arg("module", "")).casefold()
         self._sdk_requests.pop(nav.arg("source", ""), None)
-        waiter = getattr(self, "_pending_caps_consents", {}).pop(module_id, None)
-        if waiter is not None and not waiter.done():
-            waiter.set_exception(PermissionError("module installation cancelled by user"))
         return Screen(self.t('runtime.module_cancelled', module_id=module_id), toast=self.t('runtime.cancelled'))
 
     async def _caps_confirm(self, nav: Any) -> object:
+        if nav.arg("review"):
+            return await self._decide_review(nav, True)
         if self.modules is None or self.state is None or self.stager is None:
             return self.t('runtime.invalid_request')
         owner_id = getattr(getattr(self, "kernel", None), "owner_id", None)
@@ -2618,8 +2639,7 @@ class Runtime:
             raise PermissionError("only the human owner can confirm capabilities")
         module_id = str(nav.arg("module", "")).casefold()
         form_mod = getattr(getattr(nav, "form", None), "module", None)
-        pending: dict[str, Any] = getattr(self, "_pending_caps_consents", {}) or {}
-        if form_mod not in ("catalyst", "kernel") and module_id not in pending and (not isinstance(form_mod, str) or self.modules.get(form_mod) is None):
+        if form_mod not in ("catalyst", "kernel"):
             raise PermissionError("invalid consent form")
         source = nav.arg("source")
         if not isinstance(source, str):
@@ -2641,13 +2661,7 @@ class Runtime:
                 loaded, action = await self.load_module(candidate.source)
             if action not in {"loaded", "updated"}:
                 raise RuntimeError(action)
-            waiter = getattr(self, "_pending_caps_consents", {}).pop(module_id, None)
-            if waiter is not None and not waiter.done():
-                waiter.set_result((loaded, action))
         except Exception as exc:
-            waiter = getattr(self, "_pending_caps_consents", {}).pop(module_id, None)
-            if waiter is not None and not waiter.done():
-                waiter.set_exception(exc)
             if self.observatory is not None:
                 self.observatory.emit("modules", "activation_error", module=module_id, error=type(exc).__name__, detail=str(exc)[:240])
             return Screen(self.t('runtime.load_error', error=type(exc).__name__, detail=str(exc)[:120]))
@@ -3559,6 +3573,13 @@ class Runtime:
         if self.closed:
             return
         self.closed = True
+        for review in tuple(self._module_reviews.values()):
+            if not review.decision.done():
+                review.decision.cancel()
+        if self.screens is not None:
+            for interaction in tuple(self.screens.interactions):
+                if interaction is not asyncio.current_task():
+                    interaction.cancel()
         deadline = asyncio.get_running_loop().time() + 45.0
         stage = "start"
 

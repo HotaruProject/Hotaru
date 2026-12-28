@@ -63,6 +63,10 @@ def subcommand(parent: str, *, name: str | None = None) -> Callable[[F], F]:
     return _tag("subcommand", parent, name=name)
 
 
+def screen(name: str | None = None) -> Callable[[F], F]:
+    return _tag("screen", name=name)
+
+
 def listener(event: str = "message", *, name: str | None = None) -> Callable[[F], F]:
     return _tag("watcher", event, name=name)
 
@@ -459,6 +463,10 @@ def _boot(entry: str, root: str, expected: dict[str, Any]) -> dict[str, Any]:
         async def handler(raw: Any, invocation: Any = None) -> Any:
             if kind == "inline":
                 return await fn(raw, invocation)
+            if kind == "screen":
+                if not callable(getattr(invocation, "arg", None)):
+                    raise SDKError("A screen interaction is required")
+                return await fn(Context(raw, invocation, app, folder), invocation)
             selected = (
                 hooks.get(("bot", key), fn)
                 if getattr(invocation, "source", "") == "bot"

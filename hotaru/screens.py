@@ -150,7 +150,7 @@ async def _upload_asset(app: Any, media_id: str, kind: str, file_path: Path) -> 
         },
     }
 
-_ICONS: dict[str, str] = {
+SCREEN_ICONS: dict[str, str] = {
     "back": '<tg-emoji emoji-id="5258236805890710909">⬅️</tg-emoji>',
     "close": '<tg-emoji emoji-id="5260342697075416641">❌</tg-emoji>',
     "search": '<tg-emoji emoji-id="5429571366384842791">🔎</tg-emoji>',
@@ -324,6 +324,7 @@ class Nav:
         self.text = value or ""
         self.actor = actor if actor is not None else form.actor
         self.args: dict[str, Any] = dict(action.get("a") or {})
+        self.release_transport: asyncio.Future[None] | None = None
         self._answered = False
 
     def arg(self, name: str, default: Any = None) -> Any:
@@ -506,12 +507,12 @@ class Kit:
             return ""
         if name.startswith("<tg-emoji") or name.startswith("<a "):
             return name
-        return _ICONS.get(name, "")
+        return SCREEN_ICONS.get(name, "")
 
     @staticmethod
     def module_icon(module_id: str) -> str:
         icon_name = _MODULE_ICONS.get(module_id, "folder")
-        return _ICONS.get(icon_name, _ICONS["folder"])
+        return SCREEN_ICONS.get(icon_name, SCREEN_ICONS["folder"])
 
     @staticmethod
     def wordmark() -> str:
@@ -611,6 +612,7 @@ class ScreenEngine:
         self._kernel: dict[str, Callable[..., Any]] = {}
         self._cache: dict[int, Form] = {}
         self._locks: dict[int, _ReentrantLock] = {}
+        self.interactions: set[asyncio.Task[None]] = set()
         self._ready = False
         self.register("paginate", self._kernel_paginate)
 
@@ -814,8 +816,8 @@ class ScreenEngine:
                         button[key] = spec[key]
                 if spec.get("icon"):
                     icon_val = str(spec["icon"])
-                    if icon_val in _ICONS:
-                        match = re.search(r'emoji-id="(\d+)"', _ICONS[icon_val])
+                    if icon_val in SCREEN_ICONS:
+                        match = re.search(r'emoji-id="(\d+)"', SCREEN_ICONS[icon_val])
                         if match and not spec.get("style"):
                             button["icon_custom_emoji_id"] = match.group(1)
                     elif icon_val.isdigit() and not spec.get("style"):
@@ -1376,7 +1378,29 @@ class ScreenEngine:
                 result = await result
         return result
 
-    async def dispatch(self, callback: Any) -> None:
+    async def dispatch_transport(self, callback: Any) -> None:
+        release: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        job = asyncio.create_task(self.dispatch(callback, release=release))
+        self.interactions.add(job)
+        job.add_done_callback(self.interactions.discard)
+        try:
+            await asyncio.wait({job, release}, return_when=asyncio.FIRST_COMPLETED)
+            if not release.done():
+                await job
+            else:
+                job.add_done_callback(self._review_done)
+        except asyncio.CancelledError:
+            job.cancel()
+            raise
+        finally:
+            release.cancel()
+
+    @staticmethod
+    def _review_done(job: asyncio.Task[None]) -> None:
+        if not job.cancelled() and (error := job.exception()) is not None:
+            log.error("Module review callback failed", exc_info=error)
+
+    async def dispatch(self, callback: Any, *, release: asyncio.Future[None] | None = None) -> None:
         decoded = self.decode(getattr(callback, "data", None))
         form = self.load(decoded[0]) if decoded is not None else None
         form_lang = form.language if form is not None else None
@@ -1398,8 +1422,22 @@ class ScreenEngine:
                 await self._strip(form, callback)
             return
         _, gen, index = decoded
-        async with self.lock(form):
-            form = self.load(form.id) or form
+        guard: Any = self.lock(form)
+        if form.gen == gen and 0 <= index < len(form.actions):
+            selected = form.actions[index]
+            if selected.get("m") == _kernel and selected.get("f") in ("caps_confirm", "caps_cancel"):
+                token = cast(dict[str, Any], selected.get("a") or {}).get("review")
+                review = getattr(self.runtime, "_module_reviews", {}).get(token) if isinstance(token, str) else None
+                if review is not None and review.form is form and review.generation == gen:
+                    guard = review.lock
+        if guard is self.lock(form) and guard.locked():
+            await self._answer(callback, self._t("ui.stale", "The menu has changed, try again.", locale=form_lang))
+            return
+        async with guard:
+            form = self.load(form.id)
+            if form is None:
+                await self._answer(callback, expired, alert=True)
+                return
             form_lang = form.language
             if form.gen != gen or index >= len(form.actions):
                 log.info("screen dispatch stale: form=%s gen=%s/%s index=%s actions=%s", form.id, gen, form.gen, index, len(form.actions))
@@ -1437,6 +1475,7 @@ class ScreenEngine:
                 return
             log.info("screen dispatch action: form=%s handler=%s.%s kind=%s", form.id, action.get("m") or form.module, action.get("f"), action.get("k"))
             nav = Nav(self, form, action, call=callback, actor=cast(int, actor))
+            nav.release_transport = release
             try:
                 result = await self._invoke(form, action, callback, nav)
             except ScreenError as exc:
