@@ -1466,23 +1466,31 @@ class InlineManager:
                 log.debug("bot assets check skipped: %s", exc)
 
     async def _inspect_webhook(self, app: Any) -> None:
-        try:
-            info = await app.getWebhookInfo()
-        except (TimeoutError, ConnectionError, OSError) as exc:
-            log.debug("inline webhook check network issue: %s: %s", type(exc).__name__, exc)
-            return
-        except Exception as exc:
-            name = type(exc).__name__
-            msg = str(exc).lower()
-            if "client" in name.lower() or "connect" in name.lower() or "reset by peer" in msg or re.search(r"\bhttp 5\d\d\b", msg):
-                log.debug("inline webhook check network issue: %s: %s", name, exc)
-                return
-            log.warning("inline webhook check failed: %s: %s", name, exc)
-            if self.runtime.observatory is not None:
-                self.runtime.observatory.emit(
-                    "inline", "webhook_check_failed", "error", error=name, detail=str(exc)[:240]
+        for attempt in range(3):
+            try:
+                info = await app.getWebhookInfo()
+                break
+            except Exception as exc:
+                name = type(exc).__name__
+                msg = str(exc).lower()
+                transient = (
+                    isinstance(exc, (TimeoutError, ConnectionError, OSError))
+                    or "connect" in name.lower()
+                    or "reset by peer" in msg
+                    or re.search(r"\bhttp 5\d\d\b", msg) is not None
+                    or (name == "BotAPITransportError" and (
+                        "[0]" in msg or "clientconnectorerror" in msg
+                    ))
                 )
-            return
+                if transient and attempt < 2:
+                    await asyncio.sleep(0.5 * (2 ** attempt))
+                    continue
+                log.warning("inline webhook check failed: %s: %s", name, exc)
+                if self.runtime.observatory is not None:
+                    self.runtime.observatory.emit(
+                        "inline", "webhook_check_failed", "error", error=name, detail=str(exc)[:240]
+                    )
+                return
         guard = getattr(self.runtime, "intrusion", None)
         if guard is not None:
             guard.webhook(_result_body(info).get("url"))
