@@ -544,7 +544,8 @@ class CapabilityHost:
             if capability == "files":
                 return self._file_op(module_id, payload, meta)
             if capability == "net":
-                return await asyncio.get_running_loop().run_in_executor(None, self._net_fetch, module_id, payload, meta)
+                files_allowed = payload.get("body_file") is not None and self._allowed(module_id, "files")
+                return await asyncio.get_running_loop().run_in_executor(None, self._net_fetch, module_id, payload, meta, files_allowed)
             if capability == "events":
                 return self.runtime.microkernel.events.dispatch(module_id, payload)
             if capability == "state":
@@ -1249,7 +1250,7 @@ class CapabilityHost:
         self.net_policy.public_addresses(hostname, port)
         return parsed
 
-    def _net_fetch(self, module_id: str, payload: dict[str, Any], meta: dict[str, Any]) -> Any:
+    def _net_fetch(self, module_id: str, payload: dict[str, Any], meta: dict[str, Any], files_allowed: bool = False) -> Any:
         url = payload.get("url")
         if not isinstance(url, str) or not url:
             raise PermissionError("net capability requires a url")
@@ -1267,7 +1268,7 @@ class CapabilityHost:
         raw_body = payload.get("body")
         body_file = payload.get("body_file")
         if body_file is not None:
-            if not self._allowed(module_id, "files"):
+            if not files_allowed:
                 raise PermissionError("net body_file requires the files capability")
             if not isinstance(body_file, str) or not body_file or "\x00" in body_file:
                 raise PermissionError("net body_file requires a workspace file path")
