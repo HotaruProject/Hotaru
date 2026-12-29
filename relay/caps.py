@@ -1763,5 +1763,5 @@ class CapabilityHost:
             info = workspace.stat()
             fd = _workspace_open(workspace, dest_path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, owner=(info.st_uid, info.st_gid))
             with os.fdopen(fd, "w+b") as handle:
-                await take(app, (chat_id, msg_id), handle)
+                await take(app, (chat_id, msg_id), handle, rich_attachment=msg_dict.get("rich_attachment"))
             return os.path.relpath(dest_path, sandbox_root)
