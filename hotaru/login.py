@@ -1220,7 +1220,6 @@ def extract_phone_code_hash(payload: dict[str, Any]) -> str | None:
 
 
 def _json_safe(value: Any) -> Any:
-    """Drop non-JSON types (goygram ships raw bytes in user.photo.stripped_thumb)."""
     if isinstance(value, dict):
         return {str(key): _json_safe(item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set)):
