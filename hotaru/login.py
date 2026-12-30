@@ -1219,6 +1219,19 @@ def extract_phone_code_hash(payload: dict[str, Any]) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _json_safe(value: Any) -> Any:
+    """Drop non-JSON types (goygram ships raw bytes in user.photo.stripped_thumb)."""
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (bytes, bytearray)):
+        return None
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
 def save_vault(app: Any, vault: Path, session_name: str, api_id: int, api_hash: str, user: dict[str, Any], extra: dict[str, Any] | None = None) -> None:
     security = importlib.import_module("goygram.security")
     _current_dc_id = cast(Callable[[Any], int | None], getattr(security, "_current_dc_id"))
@@ -1229,7 +1242,7 @@ def save_vault(app: Any, vault: Path, session_name: str, api_id: int, api_hash: 
         raise RuntimeError("authorization did not return a session")
     payload = {
         "phone": user.get("phone", ""),
-        "user": user,
+        "user": _json_safe(user),
         "auth_key": auth_blob.hex() if isinstance(auth_blob, (bytes, bytearray)) else str(auth_blob),
         "server_salt": app.mt.server_salt.hex() if getattr(app.mt, "server_salt", None) else "",
         "dc": _first_non_none(extra or {}, "dc_id", "dc") or _current_dc_id(app),
